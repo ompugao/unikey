@@ -1,8 +1,10 @@
 package dev.unikey.ui.keyboard
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Settings
@@ -36,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,19 +52,29 @@ import dev.unikey.ime.InlineAutofillState
 fun CandidateBar(
     mode: KeyboardMode,
     candidates: List<Candidate>,
+    nextWordCandidates: List<Candidate>,
+    alphaSuggestCandidates: List<Candidate>,
+    inspectedCandidate: Candidate?,
     selectedIndex: Int,
     isExpanded: Boolean,
     inlineAutofillState: InlineAutofillState,
     isPasswordField: Boolean,
     isZenzaiLoaded: Boolean,
     isNeuralPending: Boolean,
+    hapticEnabled: Boolean,
     palette: KeyboardPalette,
     onCandidateClick: (Int) -> Unit,
+    onCandidateLongClick: (Candidate) -> Unit,
+    onNextWordClick: (Int) -> Unit,
+    onAlphaSuggestClick: (Int) -> Unit,
+    onForgetInspected: () -> Unit,
+    onDismissInspected: () -> Unit,
     onToggleExpand: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val accent = mode.accentColor(palette.isDark)
     val accentBg = mode.accentContainerColor(palette.isDark)
+    val haptics = LocalKeyHaptics.current
 
     Row(
         modifier = Modifier
@@ -89,6 +103,22 @@ fun CandidateBar(
         Spacer(modifier = Modifier.width(6.dp))
 
         when {
+            inspectedCandidate != null -> {
+                CandidateActionStrip(
+                    candidate = inspectedCandidate,
+                    accent = accent,
+                    accentBg = accentBg,
+                    palette = palette,
+                    modifier = Modifier.weight(1f),
+                    onForget = onForgetInspected,
+                    onEditInSettings = {
+                        onDismissInspected()
+                        onOpenSettings()
+                    },
+                    onDismiss = onDismissInspected,
+                )
+            }
+
             candidates.isNotEmpty() -> {
                 LazyRow(
                     modifier = Modifier
@@ -107,6 +137,39 @@ fun CandidateBar(
                             accentBg = accentBg,
                             palette = palette,
                             onClick = { onCandidateClick(idx) },
+                            onLongClick = {
+                                if (hapticEnabled) haptics.swipeClearArmed()
+                                onCandidateLongClick(cand)
+                            },
+                        )
+                    }
+                }
+            }
+
+            alphaSuggestCandidates.isNotEmpty() -> {
+                LazyRow(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    contentPadding = PaddingValues(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    itemsIndexed(alphaSuggestCandidates) { idx, cand ->
+                        CandidateChip(
+                            candidate = cand,
+                            isFirst = idx == 0,
+                            isSelected = false,
+                            accent = accent,
+                            accentBg = accentBg,
+                            palette = palette,
+                            filledByDefault = true,
+                            subtleAccentBorder = true,
+                            onClick = { onAlphaSuggestClick(idx) },
+                            onLongClick = {
+                                if (hapticEnabled) haptics.swipeClearArmed()
+                                onCandidateLongClick(cand)
+                            },
                         )
                     }
                 }
@@ -117,6 +180,34 @@ fun CandidateBar(
                     state = inlineAutofillState,
                     modifier = Modifier.weight(1f),
                 )
+            }
+
+            nextWordCandidates.isNotEmpty() -> {
+                LazyRow(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    contentPadding = PaddingValues(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    itemsIndexed(nextWordCandidates) { idx, cand ->
+                        CandidateChip(
+                            candidate = cand,
+                            isFirst = false,
+                            isSelected = false,
+                            accent = accent,
+                            accentBg = accentBg,
+                            palette = palette,
+                            filledByDefault = true,
+                            onClick = { onNextWordClick(idx) },
+                            onLongClick = {
+                                if (hapticEnabled) haptics.swipeClearArmed()
+                                onCandidateLongClick(cand)
+                            },
+                        )
+                    }
+                }
             }
 
             else -> {
@@ -152,7 +243,7 @@ fun CandidateBar(
             }
         }
 
-        if (candidates.isNotEmpty()) {
+        if (inspectedCandidate == null && candidates.isNotEmpty()) {
             Box(
                 modifier = Modifier
                     .size(32.dp)
@@ -170,18 +261,103 @@ fun CandidateBar(
             }
         }
 
+        if (inspectedCandidate == null) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onOpenSettings),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Settings,
+                    contentDescription = "設定",
+                    tint = palette.keySubText,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CandidateActionStrip(
+    candidate: Candidate,
+    accent: Color,
+    accentBg: Color,
+    palette: KeyboardPalette,
+    modifier: Modifier = Modifier,
+    onForget: () -> Unit,
+    onEditInSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val canForget = candidate.source == CandidateSource.USER_HISTORY ||
+        candidate.source == CandidateSource.NEXT_WORD ||
+        candidate.source == CandidateSource.ALPHA_SUGGEST
+
+    Row(
+        modifier = modifier.fillMaxHeight(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = candidate.text,
+            color = palette.keyText,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+
+        if (canForget) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFFDC2626).copy(alpha = if (palette.isDark) 0.28f else 0.14f))
+                    .clickable(onClick = onForget)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "学習削除",
+                    color = if (palette.isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+
         Box(
             modifier = Modifier
-                .size(32.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onOpenSettings),
+                .background(accentBg)
+                .clickable(onClick = onEditInSettings)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "編集",
+                color = accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onDismiss),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Filled.Settings,
-                contentDescription = "設定",
+                imageVector = Icons.Filled.Close,
+                contentDescription = "閉じる",
                 tint = palette.keySubText,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(16.dp),
             )
         }
     }
@@ -193,12 +369,15 @@ fun CandidateExpandedPanel(
     mode: KeyboardMode,
     candidates: List<Candidate>,
     selectedIndex: Int,
+    hapticEnabled: Boolean,
     palette: KeyboardPalette,
     height: Dp = 220.dp,
     onCandidateClick: (Int) -> Unit,
+    onCandidateLongClick: (Candidate) -> Unit,
 ) {
     val accent = mode.accentColor(palette.isDark)
     val accentBg = mode.accentContainerColor(palette.isDark)
+    val haptics = LocalKeyHaptics.current
 
     val fullIndexed = candidates.withIndex().filter { !it.value.isPartial }
     val partialIndexed = candidates.withIndex().filter { it.value.isPartial }
@@ -227,6 +406,10 @@ fun CandidateExpandedPanel(
                     palette = palette,
                     filledByDefault = true,
                     onClick = { onCandidateClick(idx) },
+                    onLongClick = {
+                        if (hapticEnabled) haptics.swipeClearArmed()
+                        onCandidateLongClick(cand)
+                    },
                 )
             }
         }
@@ -253,6 +436,10 @@ fun CandidateExpandedPanel(
                         palette = palette,
                         filledByDefault = true,
                         onClick = { onCandidateClick(idx) },
+                        onLongClick = {
+                            if (hapticEnabled) haptics.swipeClearArmed()
+                            onCandidateLongClick(cand)
+                        },
                     )
                 }
             }
@@ -260,6 +447,7 @@ fun CandidateExpandedPanel(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CandidateChip(
     candidate: Candidate,
@@ -269,7 +457,9 @@ private fun CandidateChip(
     accentBg: Color,
     palette: KeyboardPalette,
     filledByDefault: Boolean = false,
+    subtleAccentBorder: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val isZenzai = candidate.source == CandidateSource.ZENZAI
     val underlineColor = accent.copy(alpha = 0.75f)
@@ -285,10 +475,10 @@ private fun CandidateChip(
             .clip(shape)
             .background(bgColor)
             .then(
-                if (candidate.isPartial) {
-                    Modifier.border(1.dp, palette.keySubText.copy(alpha = 0.25f), shape)
-                } else {
-                    Modifier
+                when {
+                    subtleAccentBorder -> Modifier.border(1.dp, accent.copy(alpha = 0.35f), shape)
+                    candidate.isPartial -> Modifier.border(1.dp, palette.keySubText.copy(alpha = 0.25f), shape)
+                    else -> Modifier
                 }
             )
             .drawBehind {
@@ -306,7 +496,10 @@ private fun CandidateChip(
                     )
                 }
             }
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(horizontal = 10.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center,
     ) {

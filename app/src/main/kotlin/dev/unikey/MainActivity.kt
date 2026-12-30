@@ -8,6 +8,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import dev.unikey.data.DictionaryManager
 import dev.unikey.data.ModelManager
 import dev.unikey.data.SettingsRepository
 import dev.unikey.ui.settings.SettingsScreen
@@ -19,6 +20,7 @@ class MainActivity : ComponentActivity() {
 
         val settingsRepository = SettingsRepository(applicationContext)
         val modelManager = ModelManager(applicationContext)
+        val dictionaryManager = DictionaryManager(applicationContext)
 
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
@@ -26,6 +28,7 @@ class MainActivity : ComponentActivity() {
                 SettingsScreen(
                     settingsRepository = settingsRepository,
                     modelManager = modelManager,
+                    dictionaryManager = dictionaryManager,
                 )
             }
         }

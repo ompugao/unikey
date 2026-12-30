@@ -315,4 +315,85 @@ class InputControllerTest {
         assertFalse(controller.uiState.value.isCandidateExpanded)
         assertTrue(controller.uiState.value.candidates.any { !it.isPartial && it.text == "精度" })
     }
+
+    @Test
+    fun nextWordPredictionChainsAndCanBeForgottenByLongPress() = runTest {
+        val editor = FakeEditorBridge()
+        val dict = FastDictionaryConverter()
+        dict.recordNextWord("よろしく", "お願いします")
+        dict.recordNextWord("お願いします", "！")
+        val noZenz = object : NeuralConverterBackend {
+            override val isLoaded: Boolean = false
+            override fun cancelPending() {}
+            override suspend fun generateCandidates(prompt: String, maxTokens: Int, maxCandidates: Int): List<String> =
+                emptyList()
+        }
+        val pipeline = HybridConversionPipeline(dict, noZenz, debounceMs = 0L)
+        val controller = InputController(scope = this, pipeline = pipeline, editor = editor)
+
+        // Type "よろしく" and select literal "よろしく"
+        controller.onKanaFlick(KanaFlickKey.YA, FlickDirection.DOWN) // よ
+        controller.onKanaFlick(KanaFlickKey.RA, FlickDirection.DOWN) // ろ
+        controller.onKanaFlick(KanaFlickKey.SA, FlickDirection.LEFT) // し
+        controller.onKanaFlick(KanaFlickKey.KA, FlickDirection.UP) // く
+        advanceUntilIdle()
+
+        val idx = controller.uiState.value.candidates.indexOfFirst { it.text == "よろしく" }
+        assertTrue(idx >= 0)
+        controller.onCandidateSelected(idx)
+
+        // Next-word candidate "お願いします" should appear immediately
+        assertEquals(listOf("お願いします"), controller.uiState.value.nextWordCandidates.map { it.text })
+
+        // Tap next-word -> commits and chains to "！"
+        controller.onNextWordSelected(0)
+        assertEquals("よろしくお願いします", editor.committed.toString())
+        assertEquals(listOf("！"), controller.uiState.value.nextWordCandidates.map { it.text })
+
+        // Long-press and forget "！"
+        val bang = controller.uiState.value.nextWordCandidates.first()
+        controller.onCandidateLongPress(bang)
+        assertEquals(bang, controller.uiState.value.inspectedCandidate)
+        controller.onForgetInspectedCandidate()
+        assertTrue(controller.uiState.value.nextWordCandidates.isEmpty())
+    }
+
+    @Test
+    fun alphaModeNonBlockingSuggestReplacesTriggerTokenAndIsDisabledInPasswords() = runTest {
+        val editor = FakeEditorBridge()
+        val dict = FastDictionaryConverter()
+        dict.setUserDictionary(listOf(dev.unikey.converter.dict.UserDictEntry("mail", "user@example.com")))
+        val noZenz = object : NeuralConverterBackend {
+            override val isLoaded: Boolean = false
+            override fun cancelPending() {}
+            override suspend fun generateCandidates(prompt: String, maxTokens: Int, maxCandidates: Int): List<String> =
+                emptyList()
+        }
+        val pipeline = HybridConversionPipeline(dict, noZenz, debounceMs = 0L)
+        val controller = InputController(scope = this, pipeline = pipeline, editor = editor)
+
+        controller.selectMode(KeyboardMode.ALPHA)
+        controller.onAlphaKey("m")
+        controller.onAlphaKey("a")
+        controller.onAlphaKey("i")
+        controller.onAlphaKey("l")
+
+        assertEquals("mail", editor.committed.toString())
+        assertEquals(listOf("user@example.com"), controller.uiState.value.alphaSuggestCandidates.map { it.text })
+
+        controller.onAlphaSuggestSelected(0)
+        assertEquals("user@example.com", editor.committed.toString())
+        assertTrue(controller.uiState.value.alphaSuggestCandidates.isEmpty())
+
+        // Switch to a password field: alpha suggestions must stay disabled
+        controller.onStartInputFlags(
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE,
+        )
+        controller.onAlphaKey("m")
+        controller.onAlphaKey("a")
+        controller.onAlphaKey("i")
+        controller.onAlphaKey("l")
+        assertTrue(controller.uiState.value.alphaSuggestCandidates.isEmpty())
+    }
 }

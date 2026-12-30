@@ -16,6 +16,7 @@ import androidx.lifecycle.lifecycleScope
 import dev.unikey.MainActivity
 import dev.unikey.converter.HybridConversionPipeline
 import dev.unikey.converter.dict.FastDictionaryConverter
+import dev.unikey.converter.dict.LearningStore
 import dev.unikey.data.DictionaryManager
 import dev.unikey.data.ModelManager
 import dev.unikey.data.SettingsRepository
@@ -29,8 +30,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Unikey Android InputMethodService hosting the Jetpack Compose Invariant Shell keyboard,
- * bundled Mozc UKD1 dictionary + user dictionary + persistent history, on-device Zenzai neural
- * kana-kanji converter, and Android 11+ Inline Autofill (Bitwarden).
+ * bundled Mozc UKD1 dictionary + Frecency/Bigram learning + user dictionary,
+ * on-device Zenzai neural kana-kanji converter, and Android 11+ Inline Autofill (Bitwarden).
  */
 class UnikeyImeService : LifecycleInputMethodService() {
 
@@ -41,6 +42,7 @@ class UnikeyImeService : LifecycleInputMethodService() {
     private lateinit var zenzEngine: ZenzEngine
     private lateinit var controller: InputController
     private val inlineAutofillManager = InlineAutofillManager()
+    private var lastAppliedLearningRevision: Long = -1L
 
     override fun onCreate() {
         super.onCreate()
@@ -49,13 +51,19 @@ class UnikeyImeService : LifecycleInputMethodService() {
         dictionaryManager = DictionaryManager(applicationContext)
         zenzEngine = ZenzEngine()
 
-        dictionaryConverter = FastDictionaryConverter(
-            onHistoryChanged = { snapshot ->
+        val learningStore = LearningStore(
+            onSelectionsChanged = { entries ->
                 lifecycleScope.launch {
-                    dictionaryManager.saveHistory(snapshot)
+                    dictionaryManager.saveLearnedEntries(entries)
+                }
+            },
+            onBigramsChanged = { bigrams ->
+                lifecycleScope.launch {
+                    dictionaryManager.saveBigrams(bigrams)
                 }
             },
         )
+        dictionaryConverter = FastDictionaryConverter(learningStore = learningStore)
 
         val pipeline = HybridConversionPipeline(
             dictionary = dictionaryConverter,
@@ -74,12 +82,9 @@ class UnikeyImeService : LifecycleInputMethodService() {
             },
         )
 
-        // Load persistent conversion history and memory-mapped Mozc UKD1 dictionary off the main thread
+        // Load persistent Frecency/Bigram history and memory-mapped Mozc UKD1 dictionary off the main thread
         lifecycleScope.launch {
-            val savedHistory = dictionaryManager.loadHistory()
-            if (savedHistory.isNotEmpty()) {
-                dictionaryConverter.loadHistory(savedHistory)
-            }
+            reloadLearningFromDisk()
             val systemDict = dictionaryManager.loadOrExtractSystemDictionary()
             if (systemDict != null) {
                 dictionaryConverter.attachBinaryDictionary(systemDict)
@@ -90,9 +95,20 @@ class UnikeyImeService : LifecycleInputMethodService() {
             settingsRepository.settingsFlow.collectLatest { settings ->
                 controller.updateSettings(settings)
                 dictionaryConverter.setUserDictionary(settings.userDictionary)
+                if (lastAppliedLearningRevision >= 0L && settings.learningRevision != lastAppliedLearningRevision) {
+                    reloadLearningFromDisk()
+                }
+                lastAppliedLearningRevision = settings.learningRevision
                 ensureZenzaiModelLoaded(settings.customModelPath)
             }
         }
+    }
+
+    private suspend fun reloadLearningFromDisk() {
+        val entries = dictionaryManager.loadLearnedEntries()
+        val bigrams = dictionaryManager.loadBigrams()
+        dictionaryConverter.loadLearnedEntries(entries)
+        dictionaryConverter.loadBigrams(bigrams)
     }
 
     override fun onCreateInputView(): View {

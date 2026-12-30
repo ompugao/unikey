@@ -8,6 +8,7 @@ import dev.unikey.converter.input.GraphemeCluster
 import dev.unikey.converter.input.KanaFlickComposer
 import dev.unikey.converter.input.KanaFlickKey
 import dev.unikey.converter.model.Candidate
+import dev.unikey.converter.model.CandidateSource
 import dev.unikey.converter.model.FlickDirection
 import dev.unikey.converter.model.KeyboardMode
 import dev.unikey.converter.model.QuickSymbolAction
@@ -126,6 +127,9 @@ data class ImeUiState(
     val composingReading: String = "",
     val displayedComposing: String = "",
     val candidates: List<Candidate> = emptyList(),
+    val nextWordCandidates: List<Candidate> = emptyList(),
+    val alphaSuggestCandidates: List<Candidate> = emptyList(),
+    val inspectedCandidate: Candidate? = null,
     val selectedCandidateIndex: Int = -1,
     val isCandidateExpanded: Boolean = false,
     val isNeuralPending: Boolean = false,
@@ -158,6 +162,7 @@ class InputController(
 
     private var conversionJob: Job? = null
     private var lastUndo: UndoRecord? = null
+    private var lastCommittedSurface: String = ""
     private var imeActionId: Int = EditorInfo.IME_ACTION_NONE
     private var isMultiLine: Boolean = true
 
@@ -168,7 +173,12 @@ class InputController(
             } else {
                 state.recentEmojis
             }
-            state.copy(settings = settings, recentEmojis = mergedRecents)
+            val nextWords = if (settings.nextWordPredictionEnabled) state.nextWordCandidates else emptyList()
+            state.copy(
+                settings = settings,
+                recentEmojis = mergedRecents,
+                nextWordCandidates = nextWords,
+            )
         }
     }
 
@@ -186,6 +196,7 @@ class InputController(
     fun onStartInputFlags(inputType: Int, imeOptions: Int) {
         clearComposingInternal(finishInEditor = false)
         lastUndo = null
+        lastCommittedSurface = ""
 
         val action = imeOptions and EditorInfo.IME_MASK_ACTION
         val noEnterAction = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
@@ -209,6 +220,9 @@ class InputController(
                 enterActionLabel = label,
                 shiftState = ShiftState.OFF,
                 fieldPolicy = policy,
+                nextWordCandidates = emptyList(),
+                alphaSuggestCandidates = emptyList(),
+                inspectedCandidate = null,
             )
         }
     }
@@ -216,7 +230,15 @@ class InputController(
     fun onFinishInput() {
         conversionJob?.cancel()
         pipeline.cancelActiveNeuralInference()
+        lastCommittedSurface = ""
         clearComposingInternal(finishInEditor = false)
+        _uiState.update {
+            it.copy(
+                nextWordCandidates = emptyList(),
+                alphaSuggestCandidates = emptyList(),
+                inspectedCandidate = null,
+            )
+        }
     }
 
     /**
@@ -227,7 +249,14 @@ class InputController(
         if (_uiState.value.isComposing) {
             commitCurrentComposing()
         }
-        _uiState.update { it.copy(mode = target) }
+        _uiState.update {
+            it.copy(
+                mode = target,
+                nextWordCandidates = emptyList(),
+                alphaSuggestCandidates = emptyList(),
+                inspectedCandidate = null,
+            )
+        }
     }
 
     fun selectSymbolCategory(category: SymbolCategory) {
@@ -243,6 +272,7 @@ class InputController(
             commitCurrentComposing()
         }
         editor.commitText(emoji)
+        clearTransientSuggestions()
         clearUndo()
         val base = _uiState.value.recentEmojis.ifEmpty { EmojiCatalog.defaultRecents }
         val updated = (listOf(emoji) + base.filterNot { it == emoji }).take(32)
@@ -255,6 +285,7 @@ class InputController(
         // Never send password fields through composing, dictionary, or Zenzai context
         if (_uiState.value.fieldPolicy.shouldBypassConversionAndContext) {
             editor.commitText(text)
+            clearTransientSuggestions()
             clearUndo()
             return
         }
@@ -263,6 +294,7 @@ class InputController(
                 commitCurrentComposing()
             }
             editor.commitText(text)
+            clearTransientSuggestions()
             clearUndo()
             return
         }
@@ -303,10 +335,13 @@ class InputController(
             ShiftState.SINGLE, ShiftState.CAPS_LOCK -> baseLower.uppercase()
         }
         editor.commitText(output)
+        lastCommittedSurface = ""
         if (state.shiftState == ShiftState.SINGLE) {
             _uiState.update { it.copy(shiftState = ShiftState.OFF) }
         }
+        _uiState.update { it.copy(nextWordCandidates = emptyList(), inspectedCandidate = null) }
         clearUndo()
+        refreshAlphaSuggestions()
     }
 
     fun onShiftTap() {
@@ -325,7 +360,11 @@ class InputController(
             commitCurrentComposing()
         }
         editor.commitText(text)
+        clearTransientSuggestions()
         clearUndo()
+        if (_uiState.value.mode == KeyboardMode.ALPHA) {
+            refreshAlphaSuggestions()
+        }
     }
 
     fun onQuickSymbol(spec: QuickSymbolSpec, direction: FlickDirection) {
@@ -343,7 +382,11 @@ class InputController(
             commitCurrentComposing()
         }
         editor.commitText(action.text, action.cursorOffsetFromEnd)
+        clearTransientSuggestions()
         clearUndo()
+        if (_uiState.value.mode == KeyboardMode.ALPHA && action.cursorOffsetFromEnd == 0) {
+            refreshAlphaSuggestions()
+        }
     }
 
     fun toggleCandidateExpanded() {
@@ -351,13 +394,51 @@ class InputController(
             if (state.candidates.isEmpty()) {
                 state.copy(isCandidateExpanded = false)
             } else {
-                state.copy(isCandidateExpanded = !state.isCandidateExpanded)
+                state.copy(isCandidateExpanded = !state.isCandidateExpanded, inspectedCandidate = null)
             }
         }
     }
 
     fun closeCandidateExpanded() {
         _uiState.update { it.copy(isCandidateExpanded = false) }
+    }
+
+    fun onCandidateLongPress(candidate: Candidate) {
+        _uiState.update { it.copy(inspectedCandidate = candidate) }
+    }
+
+    fun dismissCandidateAction() {
+        _uiState.update { it.copy(inspectedCandidate = null) }
+    }
+
+    fun onForgetInspectedCandidate() {
+        val state = _uiState.value
+        val cand = state.inspectedCandidate ?: return
+        _uiState.update { it.copy(inspectedCandidate = null) }
+
+        when (cand.source) {
+            CandidateSource.NEXT_WORD -> {
+                pipeline.forgetNextWord(cand.matchedReading, cand.text)
+                val updated = if (lastCommittedSurface.isNotEmpty() && state.settings.nextWordPredictionEnabled) {
+                    pipeline.lookupNextWords(lastCommittedSurface)
+                } else {
+                    emptyList()
+                }
+                _uiState.update { it.copy(nextWordCandidates = updated) }
+            }
+
+            CandidateSource.ALPHA_SUGGEST -> {
+                pipeline.forgetSelection(cand.matchedReading, cand.text)
+                refreshAlphaSuggestions()
+            }
+
+            else -> {
+                pipeline.forgetSelection(cand.matchedReading, cand.text)
+                if (state.isComposing) {
+                    updateComposingReading(state.composingReading)
+                }
+            }
+        }
     }
 
     fun onCandidateSelected(index: Int) {
@@ -370,7 +451,11 @@ class InputController(
             val remainingReading = reading.substring(consumedLen)
             if (!state.fieldPolicy.shouldDisableLearning) {
                 pipeline.recordSelection(consumedReading, candidate.text)
+                if (lastCommittedSurface.isNotEmpty()) {
+                    pipeline.recordNextWord(lastCommittedSurface, candidate.text)
+                }
             }
+            lastCommittedSurface = candidate.text
             conversionJob?.cancel()
             pipeline.cancelActiveNeuralInference()
             editor.commitText(candidate.text)
@@ -379,9 +464,57 @@ class InputController(
             return
         }
         if (!state.fieldPolicy.shouldDisableLearning) {
-            pipeline.recordSelection(reading, candidate.text)
+            pipeline.recordSelection(candidate.matchedReading, candidate.text)
         }
         commitResolvedText(reading = reading, surface = candidate.text)
+    }
+
+    fun onNextWordSelected(index: Int) {
+        val state = _uiState.value
+        val candidate = state.nextWordCandidates.getOrNull(index) ?: return
+        if (!state.fieldPolicy.shouldDisableLearning && lastCommittedSurface.isNotEmpty()) {
+            pipeline.recordNextWord(lastCommittedSurface, candidate.text)
+        }
+        editor.commitText(candidate.text)
+        lastCommittedSurface = candidate.text
+        val chained = if (state.settings.nextWordPredictionEnabled && !state.fieldPolicy.shouldBypassConversionAndContext) {
+            pipeline.lookupNextWords(candidate.text)
+        } else {
+            emptyList()
+        }
+        _uiState.update {
+            it.copy(
+                nextWordCandidates = chained,
+                inspectedCandidate = null,
+            )
+        }
+        clearUndo()
+    }
+
+    fun onAlphaSuggestSelected(index: Int) {
+        val state = _uiState.value
+        val candidate = state.alphaSuggestCandidates.getOrNull(index) ?: return
+        if (candidate.replaceBeforeCursorLength > 0) {
+            editor.deleteBeforeCursor(candidate.replaceBeforeCursorLength)
+        }
+        editor.commitText(candidate.text)
+        if (!state.fieldPolicy.shouldDisableLearning) {
+            pipeline.recordSelection(candidate.matchedReading, candidate.text)
+        }
+        lastCommittedSurface = candidate.text
+        val nextWords = if (state.settings.nextWordPredictionEnabled && !state.fieldPolicy.shouldBypassConversionAndContext) {
+            pipeline.lookupNextWords(candidate.text)
+        } else {
+            emptyList()
+        }
+        _uiState.update {
+            it.copy(
+                alphaSuggestCandidates = emptyList(),
+                nextWordCandidates = nextWords,
+                inspectedCandidate = null,
+            )
+        }
+        clearUndo()
     }
 
     fun onSpaceTap() {
@@ -405,10 +538,12 @@ class InputController(
                 it.copy(
                     selectedCandidateIndex = nextIdx,
                     displayedComposing = preview,
+                    inspectedCandidate = null,
                 )
             }
         } else {
             editor.commitText(" ")
+            clearTransientSuggestions()
             clearUndo()
         }
     }
@@ -418,6 +553,7 @@ class InputController(
         if (_uiState.value.isComposing) {
             commitCurrentComposing()
         }
+        clearTransientSuggestions()
         val keyCode = if (steps < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
         repeat(kotlin.math.abs(steps)) {
             editor.sendKeyEvent(keyCode)
@@ -430,6 +566,7 @@ class InputController(
             commitCurrentComposing(allowPartial = true)
             return
         }
+        clearTransientSuggestions()
         if (imeActionId != EditorInfo.IME_ACTION_NONE && !isMultiLine) {
             if (editor.performEditorAction(imeActionId)) {
                 return
@@ -451,6 +588,10 @@ class InputController(
             }
         } else {
             editor.deleteOneGraphemeBeforeCursor()
+            clearTransientSuggestions()
+            if (state.mode == KeyboardMode.ALPHA) {
+                refreshAlphaSuggestions()
+            }
         }
     }
 
@@ -468,6 +609,7 @@ class InputController(
             setUndo(UndoRecord.ClearedComposing(oldReading))
             return
         }
+        clearTransientSuggestions()
         val before = editor.getTextBeforeCursor(24)
         if (before.isEmpty()) return
         val deleteLen = computeWordDeleteLength(before)
@@ -483,6 +625,7 @@ class InputController(
     fun onUndoTap() {
         val record = lastUndo ?: return
         lastUndo = null
+        clearTransientSuggestions()
         _uiState.update { it.copy(canUndo = false) }
         when (record) {
             is UndoRecord.Committed -> {
@@ -497,6 +640,35 @@ class InputController(
             }
             is UndoRecord.ClearedComposing -> {
                 updateComposingReading(record.reading)
+            }
+        }
+    }
+
+    private fun refreshAlphaSuggestions() {
+        val state = _uiState.value
+        if (state.mode != KeyboardMode.ALPHA || state.isComposing || state.fieldPolicy.shouldBypassConversionAndContext) {
+            if (state.alphaSuggestCandidates.isNotEmpty()) {
+                _uiState.update { it.copy(alphaSuggestCandidates = emptyList()) }
+            }
+            return
+        }
+        val before = editor.getTextBeforeCursor(24)
+        val token = extractTrailingAlphaToken(before)
+        val hits = if (token.isNotEmpty()) pipeline.lookupAlphaSuggestions(token) else emptyList()
+        _uiState.update { it.copy(alphaSuggestCandidates = hits) }
+    }
+
+    private fun clearTransientSuggestions() {
+        lastCommittedSurface = ""
+        _uiState.update {
+            if (it.nextWordCandidates.isEmpty() && it.alphaSuggestCandidates.isEmpty() && it.inspectedCandidate == null) {
+                it
+            } else {
+                it.copy(
+                    nextWordCandidates = emptyList(),
+                    alphaSuggestCandidates = emptyList(),
+                    inspectedCandidate = null,
+                )
             }
         }
     }
@@ -517,6 +689,9 @@ class InputController(
                 displayedComposing = newReading,
                 selectedCandidateIndex = -1,
                 isCandidateExpanded = false,
+                nextWordCandidates = emptyList(),
+                alphaSuggestCandidates = emptyList(),
+                inspectedCandidate = null,
             )
         }
 
@@ -567,6 +742,7 @@ class InputController(
             }
         }
         val reading = state.composingReading
+        var recordKey = reading
         val surface = when {
             state.selectedCandidateIndex in state.candidates.indices -> {
                 val selected = state.candidates[state.selectedCandidateIndex]
@@ -574,28 +750,51 @@ class InputController(
                     val consumed = selected.consumedReadingLength.coerceIn(1, reading.length)
                     selected.text + reading.substring(consumed)
                 } else {
+                    recordKey = selected.matchedReading
                     selected.text
                 }
             }
-            state.settings.liveConversionEnabled && state.candidates.any { !it.isPartial } ->
-                state.candidates.first { !it.isPartial }.text
+            state.settings.liveConversionEnabled && state.candidates.any { !it.isPartial } -> {
+                val first = state.candidates.first { !it.isPartial }
+                recordKey = first.matchedReading
+                first.text
+            }
             else -> state.displayedComposing.ifEmpty { reading }
         }
         if (surface != reading && !state.fieldPolicy.shouldDisableLearning) {
-            pipeline.recordSelection(reading, surface)
+            pipeline.recordSelection(recordKey, surface)
         }
         commitResolvedText(reading = reading, surface = surface)
     }
 
     private fun commitResolvedText(reading: String, surface: String) {
+        val state = _uiState.value
         conversionJob?.cancel()
         pipeline.cancelActiveNeuralInference()
         editor.commitText(surface)
+
+        if (!state.fieldPolicy.shouldDisableLearning && lastCommittedSurface.isNotEmpty()) {
+            pipeline.recordNextWord(lastCommittedSurface, surface)
+        }
+        lastCommittedSurface = surface
+
+        val nextWords = if (
+            state.settings.nextWordPredictionEnabled &&
+            !state.fieldPolicy.shouldBypassConversionAndContext
+        ) {
+            pipeline.lookupNextWords(surface)
+        } else {
+            emptyList()
+        }
+
         _uiState.update {
             it.copy(
                 composingReading = "",
                 displayedComposing = "",
                 candidates = emptyList(),
+                nextWordCandidates = nextWords,
+                alphaSuggestCandidates = emptyList(),
+                inspectedCandidate = null,
                 selectedCandidateIndex = -1,
                 isCandidateExpanded = false,
                 isNeuralPending = false,
@@ -615,6 +814,7 @@ class InputController(
                 composingReading = "",
                 displayedComposing = "",
                 candidates = emptyList(),
+                inspectedCandidate = null,
                 selectedCandidateIndex = -1,
                 isCandidateExpanded = false,
                 isNeuralPending = false,
@@ -635,6 +835,19 @@ class InputController(
     }
 
     companion object {
+        internal fun extractTrailingAlphaToken(before: String): String {
+            if (before.isEmpty()) return ""
+            var start = before.length
+            while (start > 0 && isAlphaTriggerChar(before[start - 1])) {
+                start--
+            }
+            val token = before.substring(start)
+            return if (token.length in 1..20) token else ""
+        }
+
+        private fun isAlphaTriggerChar(ch: Char): Boolean =
+            ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '_' || ch == '-' || ch == '@' || ch == '.'
+
         internal fun computeWordDeleteLength(before: String): Int {
             if (before.isEmpty()) return 0
             var idx = before.length - 1

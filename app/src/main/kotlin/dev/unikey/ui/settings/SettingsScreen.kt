@@ -6,6 +6,7 @@ import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,6 +20,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -37,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +54,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.unikey.converter.dict.LearnedEntry
+import dev.unikey.data.DictionaryManager
 import dev.unikey.data.HapticLevel
 import dev.unikey.data.ModelInstallState
 import dev.unikey.data.ModelManager
@@ -62,6 +70,7 @@ import java.util.Locale
 fun SettingsScreen(
     settingsRepository: SettingsRepository,
     modelManager: ModelManager,
+    dictionaryManager: DictionaryManager,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -73,6 +82,19 @@ fun SettingsScreen(
     var profileDraft by remember(settings.userProfile) { mutableStateOf(settings.userProfile) }
     var dictReadingDraft by remember { mutableStateOf("") }
     var dictSurfaceDraft by remember { mutableStateOf("") }
+
+    // Learned suggestions state (collapsible for a clean settings screen)
+    var learnedEntries by remember { mutableStateOf<List<LearnedEntry>>(emptyList()) }
+    var showLearnedSection by remember { mutableStateOf(false) }
+    var learnedQuery by remember { mutableStateOf("") }
+    var editingEntry by remember { mutableStateOf<LearnedEntry?>(null) }
+    var editReadingDraft by remember { mutableStateOf("") }
+    var editSurfaceDraft by remember { mutableStateOf("") }
+    var showResetConfirm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(settings.learningRevision, showLearnedSection) {
+        learnedEntries = dictionaryManager.loadLearnedEntries()
+    }
 
     val ggufPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -274,6 +296,12 @@ fun SettingsScreen(
                     HorizontalDivider()
 
                     SimpleToggleRow(
+                        title = "次単語予測",
+                        checked = settings.nextWordPredictionEnabled,
+                        onCheckedChange = { scope.launch { settingsRepository.setNextWordPredictionEnabled(it) } },
+                    )
+
+                    SimpleToggleRow(
                         title = "英字モードで句読点を半角化",
                         checked = settings.autoAsciiQuickPunctuation,
                         onCheckedChange = { scope.launch { settingsRepository.setAutoAsciiQuickPunctuation(it) } },
@@ -319,6 +347,117 @@ fun SettingsScreen(
                 }
             }
 
+            // Learned Suggestions editor card (collapsible)
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showLearnedSection = !showLearnedSection },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "学習サジェスト (${learnedEntries.size}件)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = if (showLearnedSection) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            contentDescription = if (showLearnedSection) "閉じる" else "開く",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    if (showLearnedSection) {
+                        if (learnedEntries.isEmpty()) {
+                            Text(
+                                text = "学習データはまだありません",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            OutlinedTextField(
+                                value = learnedQuery,
+                                onValueChange = { learnedQuery = it.take(24) },
+                                placeholder = { Text("絞り込み（よみ・単語）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            val q = learnedQuery.trim().lowercase()
+                            val visible = if (q.isEmpty()) {
+                                learnedEntries.take(60)
+                            } else {
+                                learnedEntries.filter {
+                                    it.reading.lowercase().contains(q) || it.surface.lowercase().contains(q)
+                                }.take(60)
+                            }
+
+                            HorizontalDivider()
+
+                            visible.forEach { entry ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${entry.reading} → ${entry.surface}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                        Text(
+                                            text = "${entry.count}回",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            editingEntry = entry
+                                            editReadingDraft = entry.reading
+                                            editSurfaceDraft = entry.surface
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Edit,
+                                            contentDescription = "編集",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            scope.launch {
+                                                learnedEntries = dictionaryManager.deleteLearnedEntry(entry.reading, entry.surface)
+                                                settingsRepository.bumpLearningRevision()
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Delete,
+                                            contentDescription = "削除",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider()
+
+                            TextButton(
+                                onClick = { showResetConfirm = true },
+                                modifier = Modifier.align(Alignment.End),
+                            ) {
+                                Text("学習履歴をリセット", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+
             // User Dictionary card
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -334,14 +473,14 @@ fun SettingsScreen(
                         OutlinedTextField(
                             value = dictReadingDraft,
                             onValueChange = { dictReadingDraft = it.take(24) },
-                            placeholder = { Text("よみ") },
+                            placeholder = { Text("よみ (例: mail)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedTextField(
                             value = dictSurfaceDraft,
-                            onValueChange = { dictSurfaceDraft = it.take(48) },
-                            placeholder = { Text("単語") },
+                            onValueChange = { dictSurfaceDraft = it.take(64) },
+                            placeholder = { Text("単語 / 定型文") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -394,6 +533,86 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
         }
+    }
+
+    editingEntry?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editingEntry = null },
+            title = { Text("サジェストを編集") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = editReadingDraft,
+                        onValueChange = { editReadingDraft = it.take(24) },
+                        label = { Text("よみ") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = editSurfaceDraft,
+                        onValueChange = { editSurfaceDraft = it.take(64) },
+                        label = { Text("単語") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val nr = editReadingDraft.trim()
+                        val ns = editSurfaceDraft.trim()
+                        if (nr.isNotEmpty() && ns.isNotEmpty()) {
+                            scope.launch {
+                                learnedEntries = dictionaryManager.updateLearnedEntry(
+                                    oldReading = target.reading,
+                                    oldSurface = target.surface,
+                                    newReading = nr,
+                                    newSurface = ns,
+                                )
+                                settingsRepository.bumpLearningRevision()
+                            }
+                        }
+                        editingEntry = null
+                    },
+                    enabled = editReadingDraft.isNotBlank() && editSurfaceDraft.isNotBlank(),
+                ) {
+                    Text("保存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingEntry = null }) {
+                    Text("キャンセル")
+                }
+            },
+        )
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text("学習履歴をリセット") },
+            text = { Text("自動学習されたサジェストと次単語予測をすべて消去しますか？（ユーザー辞書は残ります）") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            dictionaryManager.clearAllLearning()
+                            learnedEntries = emptyList()
+                            settingsRepository.bumpLearningRevision()
+                        }
+                        showResetConfirm = false
+                    },
+                ) {
+                    Text("リセット", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text("キャンセル")
+                }
+            },
+        )
     }
 }
 

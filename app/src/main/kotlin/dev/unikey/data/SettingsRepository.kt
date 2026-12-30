@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.unikey.converter.dict.UserDictEntry
@@ -23,6 +24,7 @@ enum class HapticLevel(val label: String) {
 
 data class UnikeySettings(
     val liveConversionEnabled: Boolean = false,
+    val nextWordPredictionEnabled: Boolean = true,
     val autoAsciiQuickPunctuation: Boolean = true,
     val hapticLevel: HapticLevel = HapticLevel.LIGHT,
     val flickThresholdDp: Float = 24f,
@@ -30,6 +32,7 @@ data class UnikeySettings(
     val customModelPath: String = "",
     val recentEmojis: List<String> = emptyList(),
     val userDictionary: List<UserDictEntry> = emptyList(),
+    val learningRevision: Long = 0L,
 ) {
     val hapticFeedbackEnabled: Boolean get() = hapticLevel != HapticLevel.OFF
 }
@@ -37,6 +40,7 @@ data class UnikeySettings(
 class SettingsRepository(private val context: Context) {
     private object Keys {
         val LIVE_CONVERSION = booleanPreferencesKey("live_conversion_enabled")
+        val NEXT_WORD_PREDICTION = booleanPreferencesKey("next_word_prediction_enabled")
         val AUTO_ASCII_PUNCT = booleanPreferencesKey("auto_ascii_quick_punctuation")
         val HAPTIC_LEVEL = stringPreferencesKey("haptic_level")
         val FLICK_THRESHOLD_DP = floatPreferencesKey("flick_threshold_dp")
@@ -44,6 +48,7 @@ class SettingsRepository(private val context: Context) {
         val CUSTOM_MODEL_PATH = stringPreferencesKey("custom_model_path")
         val RECENT_EMOJIS = stringPreferencesKey("recent_emojis")
         val USER_DICTIONARY = stringPreferencesKey("user_dictionary")
+        val LEARNING_REVISION = longPreferencesKey("learning_revision")
     }
 
     val settingsFlow: Flow<UnikeySettings> = context.unikeyDataStore.data.map { prefs ->
@@ -61,6 +66,7 @@ class SettingsRepository(private val context: Context) {
 
         UnikeySettings(
             liveConversionEnabled = prefs[Keys.LIVE_CONVERSION] ?: false,
+            nextWordPredictionEnabled = prefs[Keys.NEXT_WORD_PREDICTION] ?: true,
             autoAsciiQuickPunctuation = prefs[Keys.AUTO_ASCII_PUNCT] ?: true,
             hapticLevel = level,
             flickThresholdDp = prefs[Keys.FLICK_THRESHOLD_DP] ?: 24f,
@@ -68,11 +74,16 @@ class SettingsRepository(private val context: Context) {
             customModelPath = prefs[Keys.CUSTOM_MODEL_PATH] ?: "",
             recentEmojis = parsedRecents,
             userDictionary = parsedUserDict,
+            learningRevision = prefs[Keys.LEARNING_REVISION] ?: 0L,
         )
     }
 
     suspend fun setLiveConversionEnabled(enabled: Boolean) {
         context.unikeyDataStore.edit { it[Keys.LIVE_CONVERSION] = enabled }
+    }
+
+    suspend fun setNextWordPredictionEnabled(enabled: Boolean) {
+        context.unikeyDataStore.edit { it[Keys.NEXT_WORD_PREDICTION] = enabled }
     }
 
     suspend fun setAutoAsciiQuickPunctuation(enabled: Boolean) {
@@ -98,6 +109,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun saveRecentEmojis(emojis: List<String>) {
         context.unikeyDataStore.edit {
             it[Keys.RECENT_EMOJIS] = emojis.take(32).joinToString(RECORD_SEP.toString())
+        }
+    }
+
+    suspend fun bumpLearningRevision() {
+        context.unikeyDataStore.edit { prefs ->
+            prefs[Keys.LEARNING_REVISION] = (prefs[Keys.LEARNING_REVISION] ?: 0L) + 1L
         }
     }
 

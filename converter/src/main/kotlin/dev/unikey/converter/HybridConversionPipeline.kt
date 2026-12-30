@@ -27,6 +27,22 @@ class HybridConversionPipeline(
         dictionary.recordSelection(reading, surface)
     }
 
+    fun forgetSelection(reading: String, surface: String): Boolean =
+        dictionary.forgetSelection(reading, surface)
+
+    fun recordNextWord(prevSurface: String, nextSurface: String) {
+        dictionary.recordNextWord(prevSurface, nextSurface)
+    }
+
+    fun forgetNextWord(prevSurface: String, nextSurface: String): Boolean =
+        dictionary.forgetNextWord(prevSurface, nextSurface)
+
+    fun lookupNextWords(prevSurface: String, maxResults: Int = 5): List<Candidate> =
+        dictionary.lookupNextWords(prevSurface, maxResults = maxResults)
+
+    fun lookupAlphaSuggestions(token: String, maxResults: Int = 5): List<Candidate> =
+        dictionary.lookupAlphaSuggestions(token, maxResults = maxResults)
+
     fun cancelActiveNeuralInference() {
         neuralBackend.cancelPending()
     }

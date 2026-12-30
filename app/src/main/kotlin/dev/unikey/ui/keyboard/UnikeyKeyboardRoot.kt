@@ -92,14 +92,23 @@ fun UnikeyKeyboardRoot(
             CandidateBar(
                 mode = state.mode,
                 candidates = state.candidates,
+                nextWordCandidates = state.nextWordCandidates,
+                alphaSuggestCandidates = state.alphaSuggestCandidates,
+                inspectedCandidate = state.inspectedCandidate,
                 selectedIndex = state.selectedCandidateIndex,
                 isExpanded = state.isCandidateExpanded,
                 inlineAutofillState = inlineAutofillState,
                 isPasswordField = state.fieldPolicy.isPasswordField,
                 isZenzaiLoaded = state.isZenzaiLoaded,
                 isNeuralPending = state.isNeuralPending,
+                hapticEnabled = state.settings.hapticFeedbackEnabled,
                 palette = palette,
                 onCandidateClick = controller::onCandidateSelected,
+                onCandidateLongClick = controller::onCandidateLongPress,
+                onNextWordClick = controller::onNextWordSelected,
+                onAlphaSuggestClick = controller::onAlphaSuggestSelected,
+                onForgetInspected = controller::onForgetInspectedCandidate,
+                onDismissInspected = controller::dismissCandidateAction,
                 onToggleExpand = controller::toggleCandidateExpanded,
                 onOpenSettings = onOpenSettings,
             )
@@ -118,9 +127,11 @@ fun UnikeyKeyboardRoot(
                     mode = state.mode,
                     candidates = state.candidates,
                     selectedIndex = state.selectedCandidateIndex,
+                    hapticEnabled = state.settings.hapticFeedbackEnabled,
                     palette = palette,
                     height = 220.dp,
                     onCandidateClick = controller::onCandidateSelected,
+                    onCandidateLongClick = controller::onCandidateLongPress,
                 )
             } else {
                 // 3. Invariant 10-slot Quick-Symbol Bar (36dp)

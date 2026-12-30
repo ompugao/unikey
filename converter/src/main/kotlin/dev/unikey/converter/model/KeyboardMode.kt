@@ -145,6 +145,8 @@ enum class CandidateSource {
     USER_HISTORY,
     DICTIONARY,
     LITERAL,
+    NEXT_WORD,
+    ALPHA_SUGGEST,
 }
 
 data class Candidate(
@@ -152,6 +154,8 @@ data class Candidate(
     val reading: String,
     val source: CandidateSource,
     val consumedReadingLength: Int = reading.length,
+    val replaceBeforeCursorLength: Int = 0,
+    val matchedReading: String = reading,
 ) {
     val isPartial: Boolean
         get() = consumedReadingLength in 1 until reading.length
