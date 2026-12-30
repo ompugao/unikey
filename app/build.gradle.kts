@@ -13,8 +13,8 @@ android {
         applicationId = "dev.unikey"
         minSdk = 28
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.2.5"
+        versionCode = 9
+        versionName = "0.3.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -60,6 +60,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.autofill)
     implementation(libs.kotlinx.coroutines.android)
 
     implementation(platform(libs.androidx.compose.bom))

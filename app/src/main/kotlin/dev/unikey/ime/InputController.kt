@@ -135,6 +135,7 @@ data class ImeUiState(
     val recentEmojis: List<String> = emptyList(),
     val canUndo: Boolean = false,
     val enterActionLabel: String = "改行",
+    val fieldPolicy: InputFieldPolicy = InputFieldPolicy(),
     val settings: UnikeySettings = UnikeySettings(),
 ) {
     val isComposing: Boolean get() = composingReading.isNotEmpty()
@@ -175,13 +176,18 @@ class InputController(
     }
 
     fun onStartInput(editorInfo: EditorInfo?) {
+        onStartInputFlags(
+            inputType = editorInfo?.inputType ?: 0,
+            imeOptions = editorInfo?.imeOptions ?: 0,
+        )
+    }
+
+    fun onStartInputFlags(inputType: Int, imeOptions: Int) {
         clearComposingInternal(finishInEditor = false)
         lastUndo = null
 
-        val imeOptions = editorInfo?.imeOptions ?: 0
         val action = imeOptions and EditorInfo.IME_MASK_ACTION
         val noEnterAction = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
-        val inputType = editorInfo?.inputType ?: 0
         isMultiLine = (inputType and EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE) != 0
 
         imeActionId = if (noEnterAction) EditorInfo.IME_ACTION_NONE else action
@@ -194,11 +200,14 @@ class InputController(
             else -> "改行"
         }
 
+        val policy = InputFieldPolicy.fromFlags(inputType, imeOptions)
+
         _uiState.update {
             it.copy(
                 canUndo = false,
                 enterActionLabel = label,
                 shiftState = ShiftState.OFF,
+                fieldPolicy = policy,
             )
         }
     }
@@ -242,6 +251,12 @@ class InputController(
 
     fun onKanaFlick(key: KanaFlickKey, direction: FlickDirection) {
         val text = KanaFlickComposer.resolveFlick(key, direction)
+        // Never send password fields through composing, dictionary, or Zenzai context
+        if (_uiState.value.fieldPolicy.shouldBypassConversionAndContext) {
+            editor.commitText(text)
+            clearUndo()
+            return
+        }
         if (key == KanaFlickKey.PUNCT) {
             if (_uiState.value.isComposing) {
                 commitCurrentComposing()
@@ -334,7 +349,9 @@ class InputController(
         val state = _uiState.value
         val candidate = state.candidates.getOrNull(index) ?: return
         val reading = state.composingReading
-        pipeline.recordSelection(reading, candidate.text)
+        if (!state.fieldPolicy.shouldDisableLearning) {
+            pipeline.recordSelection(reading, candidate.text)
+        }
         commitResolvedText(reading = reading, surface = candidate.text)
     }
 
@@ -405,7 +422,7 @@ class InputController(
     /**
      * Left-swipe on the invariant top-right Backspace key:
      * - While composing: clears the entire composing buffer (undoable).
-     * - When idle: deletes the preceding word/clause up to a natural boundary (undoable).
+     * - When idle: deletes the preceding word/clause up to a natural boundary (undoable except on password fields).
      */
     fun onBackspaceSwipeClear() {
         val state = _uiState.value
@@ -422,7 +439,9 @@ class InputController(
         if (deleteLen > 0) {
             val deleted = before.takeLast(deleteLen)
             editor.deleteBeforeCursor(deleteLen)
-            setUndo(UndoRecord.DeletedText(deleted))
+            if (!state.fieldPolicy.shouldBypassConversionAndContext) {
+                setUndo(UndoRecord.DeletedText(deleted))
+            }
         }
     }
 
@@ -511,7 +530,7 @@ class InputController(
                 state.candidates.first().text
             else -> state.displayedComposing.ifEmpty { reading }
         }
-        if (surface != reading) {
+        if (surface != reading && !state.fieldPolicy.shouldDisableLearning) {
             pipeline.recordSelection(reading, surface)
         }
         commitResolvedText(reading = reading, surface = surface)

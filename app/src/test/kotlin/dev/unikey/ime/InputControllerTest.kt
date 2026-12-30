@@ -205,4 +205,70 @@ class InputControllerTest {
         controller.onBackspaceTap()
         assertEquals("", editor.committed.toString())
     }
+
+    @Test
+    fun passwordFieldBypassesConversionAndNeverStoresUndo() = runTest {
+        val editor = FakeEditorBridge()
+        var neuralCalls = 0
+        val spyBackend = object : NeuralConverterBackend {
+            override val isLoaded: Boolean = true
+            override fun cancelPending() {}
+            override suspend fun generateCandidates(
+                prompt: String,
+                maxTokens: Int,
+                maxCandidates: Int,
+            ): List<String> {
+                neuralCalls++
+                return listOf("今日")
+            }
+        }
+        val pipeline = HybridConversionPipeline(FastDictionaryConverter(), spyBackend, debounceMs = 0L)
+        val controller = InputController(scope = this, pipeline = pipeline, editor = editor)
+
+        controller.onStartInputFlags(
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE,
+        )
+
+        // Manual mode stays unchanged; typing commits directly without composing or neural calls
+        assertEquals(KeyboardMode.KANA, controller.uiState.value.mode)
+        assertTrue(controller.uiState.value.fieldPolicy.isPasswordField)
+
+        controller.onKanaFlick(KanaFlickKey.A, FlickDirection.CENTER)
+        advanceUntilIdle()
+        assertEquals("あ", editor.committed.toString())
+        assertFalse(controller.uiState.value.isComposing)
+        assertEquals(0, neuralCalls)
+
+        controller.onBackspaceSwipeClear()
+        assertEquals("", editor.committed.toString())
+        assertFalse(controller.uiState.value.canUndo)
+    }
+
+    @Test
+    fun incognitoFieldSkipsUserHistoryLearning() = runTest {
+        val editor = FakeEditorBridge()
+        val dict = FastDictionaryConverter()
+        val pipeline = HybridConversionPipeline(dict, StubNeuralBackend(), debounceMs = 0L)
+        val controller = InputController(scope = this, pipeline = pipeline, editor = editor)
+
+        controller.onStartInputFlags(
+            inputType = android.text.InputType.TYPE_CLASS_TEXT,
+            imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING,
+        )
+
+        controller.onKanaFlick(KanaFlickKey.SA, FlickDirection.RIGHT) // せ
+        controller.onKanaFlick(KanaFlickKey.A, FlickDirection.LEFT) // い
+        controller.onKanaFlick(KanaFlickKey.TA, FlickDirection.DOWN) // と
+        controller.onCycleKanaModifier() // ど
+        advanceUntilIdle()
+
+        // Pick a non-top dictionary candidate ("制度") and confirm it is NOT recorded in history
+        val targetIdx = controller.uiState.value.candidates.indexOfFirst { it.text == "制度" }
+        assertTrue(targetIdx >= 0)
+        controller.onCandidateSelected(targetIdx)
+
+        val nextLookup = dict.lookup("せいど")
+        assertEquals("精度", nextLookup.first().text)
+    }
 }

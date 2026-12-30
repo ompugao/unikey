@@ -3,8 +3,13 @@ package dev.unikey.service
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.Bundle
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InlineSuggestionsRequest
+import android.view.inputmethod.InlineSuggestionsResponse
+import androidx.annotation.RequiresApi
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.lifecycleScope
@@ -14,6 +19,7 @@ import dev.unikey.converter.dict.FastDictionaryConverter
 import dev.unikey.data.ModelManager
 import dev.unikey.data.SettingsRepository
 import dev.unikey.ime.AndroidEditorBridge
+import dev.unikey.ime.InlineAutofillManager
 import dev.unikey.ime.InputController
 import dev.unikey.ui.keyboard.UnikeyKeyboardRoot
 import dev.unikey.zenz.ZenzEngine
@@ -21,8 +27,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
- * Unikey Android InputMethodService hosting the Jetpack Compose Invariant Shell keyboard
- * and on-device Zenzai neural kana-kanji converter.
+ * Unikey Android InputMethodService hosting the Jetpack Compose Invariant Shell keyboard,
+ * on-device Zenzai neural kana-kanji converter, and Android 11+ Inline Autofill (Bitwarden).
  */
 class UnikeyImeService : LifecycleInputMethodService() {
 
@@ -30,6 +36,7 @@ class UnikeyImeService : LifecycleInputMethodService() {
     private lateinit var modelManager: ModelManager
     private lateinit var zenzEngine: ZenzEngine
     private lateinit var controller: InputController
+    private val inlineAutofillManager = InlineAutofillManager()
 
     override fun onCreate() {
         super.onCreate()
@@ -69,6 +76,7 @@ class UnikeyImeService : LifecycleInputMethodService() {
             setContent {
                 UnikeyKeyboardRoot(
                     controller = controller,
+                    inlineAutofillStateFlow = inlineAutofillManager.state,
                     onOpenSettings = {
                         val intent = Intent(this@UnikeyImeService, MainActivity::class.java).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -90,8 +98,21 @@ class UnikeyImeService : LifecycleInputMethodService() {
         return composeView
     }
 
+    @RequiresApi(Build.VERSION_CODES.R)
+    override fun onCreateInlineSuggestionsRequest(uiExtras: Bundle): InlineSuggestionsRequest? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return inlineAutofillManager.createRequest(this)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    override fun onInlineSuggestionsResponse(response: InlineSuggestionsResponse): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return inlineAutofillManager.handleResponse(this, response)
+    }
+
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        inlineAutofillManager.onStartInputView(restarting)
         controller.onStartInput(info)
         lifecycleScope.launch {
             ensureZenzaiModelLoaded(controller.uiState.value.settings.customModelPath)
@@ -100,10 +121,12 @@ class UnikeyImeService : LifecycleInputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        inlineAutofillManager.clear()
         controller.onFinishInput()
     }
 
     override fun onDestroy() {
+        inlineAutofillManager.clear()
         lifecycleScope.launch {
             zenzEngine.release()
         }

@@ -34,7 +34,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.unikey.converter.model.KeyboardMode
+import dev.unikey.ime.InlineAutofillState
 import dev.unikey.ime.InputController
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
 
 /**
@@ -43,10 +45,12 @@ import kotlin.math.roundToInt
 @Composable
 fun UnikeyKeyboardRoot(
     controller: InputController,
+    inlineAutofillStateFlow: StateFlow<InlineAutofillState>,
     onOpenSettings: () -> Unit,
     onPaste: () -> Unit,
 ) {
     val state by controller.uiState.collectAsState()
+    val inlineAutofillState by inlineAutofillStateFlow.collectAsState()
     val palette = rememberKeyboardPalette()
     val density = LocalDensity.current
     val keyHaptics = rememberKeyHaptics(level = state.settings.hapticLevel)
@@ -89,6 +93,8 @@ fun UnikeyKeyboardRoot(
                 mode = state.mode,
                 candidates = state.candidates,
                 selectedIndex = state.selectedCandidateIndex,
+                inlineAutofillState = inlineAutofillState,
+                isPasswordField = state.fieldPolicy.isPasswordField,
                 isZenzaiLoaded = state.isZenzaiLoaded,
                 isNeuralPending = state.isNeuralPending,
                 palette = palette,
