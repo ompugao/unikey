@@ -7,9 +7,11 @@ import dev.unikey.converter.model.ConversionResult
 import dev.unikey.converter.zenz.NeuralConverterBackend
 import dev.unikey.converter.zenz.ZenzPromptBuilder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 
 /**
  * Two-stage offline conversion pipeline:
@@ -21,7 +23,8 @@ import kotlinx.coroutines.flow.flow
 class HybridConversionPipeline(
     val dictionary: FastDictionaryConverter = FastDictionaryConverter(),
     private val neuralBackend: NeuralConverterBackend,
-    private val debounceMs: Long = 60L,
+    private val debounceMs: Long = 25L,
+    private val lookupDispatcher: CoroutineDispatcher? = null,
 ) {
     fun recordSelection(reading: String, surface: String) {
         dictionary.recordSelection(reading, surface)
@@ -66,7 +69,13 @@ class HybridConversionPipeline(
             return@flow
         }
 
-        val fastCandidates = dictionary.lookup(reading, maxResults = maxCandidates)
+        val fastCandidates = if (lookupDispatcher != null) {
+            withContext(lookupDispatcher) {
+                dictionary.lookup(reading, maxResults = maxCandidates)
+            }
+        } else {
+            dictionary.lookup(reading, maxResults = maxCandidates)
+        }
         val neuralReady = neuralBackend.isLoaded
 
         // Stage 1: instant local candidates
@@ -93,8 +102,9 @@ class HybridConversionPipeline(
             profile = profile,
         )
 
+        val tokenBudget = minOf(48, reading.length * 2 + 8)
         val neuralOutputs = try {
-            neuralBackend.generateCandidates(prompt = prompt, maxTokens = 48, maxCandidates = 4)
+            neuralBackend.generateCandidates(prompt = prompt, maxTokens = tokenBudget, maxCandidates = 2)
         } catch (ce: CancellationException) {
             neuralBackend.cancelPending()
             throw ce

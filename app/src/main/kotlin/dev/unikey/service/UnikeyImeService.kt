@@ -68,7 +68,8 @@ class UnikeyImeService : LifecycleInputMethodService() {
         val pipeline = HybridConversionPipeline(
             dictionary = dictionaryConverter,
             neuralBackend = zenzEngine,
-            debounceMs = 60L,
+            debounceMs = 25L,
+            lookupDispatcher = kotlinx.coroutines.Dispatchers.Default,
         )
         val editorBridge = AndroidEditorBridge { currentInputConnection }
         controller = InputController(
@@ -187,6 +188,10 @@ class UnikeyImeService : LifecycleInputMethodService() {
                 zenzEngine.release()
             }
             controller.updateZenzaiLoaded(false)
+            return
+        }
+        if (zenzEngine.isLoaded && zenzEngine.activeModelPath == modelFile.absolutePath) {
+            controller.updateZenzaiLoaded(true)
             return
         }
         val loaded = zenzEngine.loadModel(modelFile)

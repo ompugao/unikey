@@ -208,13 +208,15 @@ class FastDictionaryConverter(
             }
         }
 
-        // 5. N-best Viterbi multi-clause conversion when exact matches are sparse or input is multi-char
-        val viterbiCandidates = if (reading.length in 2..MAX_VITERBI_READING_LEN) {
+        // 5. N-best Viterbi multi-clause conversion (skip on short words that already have multiple exact hits)
+        val exactNonLiteralCount = exactDictSurfaces.count { it != reading }
+        val shouldRunViterbi = reading.length in 2..MAX_VITERBI_READING_LEN &&
+            (reading.length >= 5 || exactNonLiteralCount < 2)
+        val viterbiCandidates = if (shouldRunViterbi) {
             viterbiConvert(reading, dict, nBest = 6)
         } else {
             emptyList()
         }
-        val exactNonLiteralCount = exactDictSurfaces.count { it != reading }
         if (exactNonLiteralCount <= 1) {
             for (seg in viterbiCandidates) {
                 addFull(seg, CandidateSource.DICTIONARY)

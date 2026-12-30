@@ -25,14 +25,19 @@ class InputControllerTest {
         var cursor: Int = 0
         var composing: String = ""
         val sentKeyEvents = mutableListOf<Int>()
+        var beforeCursorCalls: Int = 0
+        var afterCursorCalls: Int = 0
 
         override fun getTextBeforeCursor(maxChars: Int): String {
+            beforeCursorCalls++
             val full = committed.substring(0, cursor) + composing
             return full.takeLast(maxChars)
         }
 
-        override fun getTextAfterCursor(maxChars: Int): String =
-            committed.substring(cursor).take(maxChars)
+        override fun getTextAfterCursor(maxChars: Int): String {
+            afterCursorCalls++
+            return committed.substring(cursor).take(maxChars)
+        }
 
         override fun setComposingText(text: String) {
             composing = text
@@ -447,5 +452,32 @@ class InputControllerTest {
 
         controller.onAlphaSuggestSelected(0)
         assertEquals("alice.smith@example.com", editor.committed.toString())
+    }
+
+    @Test
+    fun composingCachesSurroundingContextIpcAcrossKeystrokes() = runTest {
+        val editor = FakeEditorBridge()
+        editor.committed.append("変換の")
+        editor.cursor = editor.committed.length
+        val controller = createController(this, editor)
+
+        // Type 4 kana chars ("せいど" + "が") in a single composing session
+        controller.onKanaFlick(KanaFlickKey.SA, FlickDirection.RIGHT) // せ
+        controller.onKanaFlick(KanaFlickKey.A, FlickDirection.LEFT) // い
+        controller.onKanaFlick(KanaFlickKey.TA, FlickDirection.DOWN) // と
+        controller.onCycleKanaModifier() // ど
+        advanceUntilIdle()
+
+        assertEquals(1, editor.beforeCursorCalls)
+        assertEquals(1, editor.afterCursorCalls)
+
+        // Commit clears cache; next composing session fetches fresh context once
+        controller.onCandidateSelected(0)
+        controller.onKanaFlick(KanaFlickKey.KA, FlickDirection.CENTER) // か
+        controller.onKanaFlick(KanaFlickKey.WA, FlickDirection.UP) // ん
+        advanceUntilIdle()
+
+        assertEquals(2, editor.beforeCursorCalls)
+        assertEquals(2, editor.afterCursorCalls)
     }
 }

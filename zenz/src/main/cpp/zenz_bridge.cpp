@@ -26,6 +26,7 @@ std::atomic<bool> g_backend_initialized{false};
 llama_model *g_model = nullptr;
 llama_context *g_ctx = nullptr;
 const llama_vocab *g_vocab = nullptr;
+std::vector<llama_token> g_cached_prompt_tokens;
 
 bool abort_callback(void *data) {
     auto *flag = static_cast<std::atomic<bool> *>(data);
@@ -33,6 +34,7 @@ bool abort_callback(void *data) {
 }
 
 void cleanup_locked() {
+    g_cached_prompt_tokens.clear();
     if (g_ctx) {
         llama_free(g_ctx);
         g_ctx = nullptr;
@@ -275,15 +277,32 @@ Java_dev_unikey_zenz_ZenzNative_nativeGenerateCandidates(
         return nullptr;
     }
 
-    // Evaluate prompt once and reuse its KV prefix across candidate branches
-    llama_kv_cache_clear(g_ctx);
-    llama_batch promptBatch = llama_batch_get_one(tokens.data(), n_tokens);
-    if (llama_decode(g_ctx, promptBatch) != 0) {
+    // Reuse matching KV cache prefix from the previous keystroke when available.
+    // Keep at least 1 trailing token to decode so logits for the final prompt token are always produced.
+    int32_t commonPrefix = 0;
+    const int32_t maxPrefix = std::min(static_cast<int32_t>(g_cached_prompt_tokens.size()), n_tokens - 1);
+    while (commonPrefix < maxPrefix && g_cached_prompt_tokens[commonPrefix] == tokens[commonPrefix]) {
+        ++commonPrefix;
+    }
+
+    if (commonPrefix > 0) {
+        if (!llama_kv_cache_seq_rm(g_ctx, 0, commonPrefix, -1)) {
+            llama_kv_cache_clear(g_ctx);
+            g_cached_prompt_tokens.clear();
+            commonPrefix = 0;
+        }
+    } else {
+        llama_kv_cache_clear(g_ctx);
+        g_cached_prompt_tokens.clear();
+    }
+
+    llama_batch promptBatch = llama_batch_get_one(tokens.data() + commonPrefix, n_tokens - commonPrefix);
+    if (llama_decode(g_ctx, promptBatch) != 0 || g_cancel.load(std::memory_order_relaxed)) {
+        llama_kv_cache_clear(g_ctx);
+        g_cached_prompt_tokens.clear();
         return nullptr;
     }
-    if (g_cancel.load(std::memory_order_relaxed)) {
-        return nullptr;
-    }
+    g_cached_prompt_tokens = tokens;
 
     const float *logits = llama_get_logits_ith(g_ctx, -1);
     if (!logits) {
@@ -315,9 +334,9 @@ Java_dev_unikey_zenz_ZenzNative_nativeGenerateCandidates(
         return nullptr;
     }
 
-    // Always decode rank-0; only branch alternative candidates whose first-token logit is within margin
+    // Always decode rank-0; only branch alternative candidates when nearly tied with rank-0
     const float bestFirstLogit = topFirst.front().first;
-    constexpr float kBranchLogitMargin = 4.2f;
+    constexpr float kBranchLogitMargin = 1.6f;
 
     std::string packed;
     std::vector<std::string> emitted;
@@ -331,8 +350,10 @@ Java_dev_unikey_zenz_ZenzNative_nativeGenerateCandidates(
         }
 
         // Trim KV cache back to prompt end before decoding branch
-        if (idx > 0) {
-            llama_kv_cache_seq_rm(g_ctx, 0, n_tokens, -1);
+        if (idx > 0 && !llama_kv_cache_seq_rm(g_ctx, 0, n_tokens, -1)) {
+            llama_kv_cache_clear(g_ctx);
+            g_cached_prompt_tokens.clear();
+            break;
         }
 
         std::string cand = greedy_continue_from_token(topFirst[idx].second, safeMaxTokens);
@@ -351,6 +372,12 @@ Java_dev_unikey_zenz_ZenzNative_nativeGenerateCandidates(
             }
             packed.append(cand);
         }
+    }
+
+    // Leave KV cache cleanly trimmed to the prompt prefix for the next keystroke
+    if (g_cancel.load(std::memory_order_relaxed) || !llama_kv_cache_seq_rm(g_ctx, 0, n_tokens, -1)) {
+        llama_kv_cache_clear(g_ctx);
+        g_cached_prompt_tokens.clear();
     }
 
     if (packed.empty()) {

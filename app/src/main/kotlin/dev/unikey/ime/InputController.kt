@@ -164,6 +164,8 @@ class InputController(
     private var lastUndo: UndoRecord? = null
     private var lastCommittedSurface: String = ""
     private var hasTypedAlphaSinceBoundary: Boolean = false
+    private var cachedLeftContext: String? = null
+    private var cachedRightContext: String? = null
     private var imeActionId: Int = EditorInfo.IME_ACTION_NONE
     private var isMultiLine: Boolean = true
 
@@ -490,6 +492,8 @@ class InputController(
             conversionJob?.cancel()
             pipeline.cancelActiveNeuralInference()
             editor.commitText(candidate.text)
+            cachedLeftContext = null
+            cachedRightContext = null
             clearUndo()
             updateComposingReading(remainingReading)
             return
@@ -748,8 +752,12 @@ class InputController(
             )
         }
 
-        val leftContext = extractLeftContextExcludingComposing(newReading.length)
-        val rightContext = editor.getTextAfterCursor(20)
+        val leftContext = cachedLeftContext ?: extractLeftContextExcludingComposing(newReading.length).also {
+            cachedLeftContext = it
+        }
+        val rightContext = cachedRightContext ?: editor.getTextAfterCursor(20).also {
+            cachedRightContext = it
+        }
         val profile = _uiState.value.settings.userProfile
 
         conversionJob = scope.launch {
@@ -824,6 +832,8 @@ class InputController(
         val state = _uiState.value
         conversionJob?.cancel()
         pipeline.cancelActiveNeuralInference()
+        cachedLeftContext = null
+        cachedRightContext = null
         editor.commitText(surface)
 
         if (!state.fieldPolicy.shouldDisableLearning && lastCommittedSurface.isNotEmpty()) {
@@ -859,6 +869,8 @@ class InputController(
     private fun clearComposingInternal(finishInEditor: Boolean) {
         conversionJob?.cancel()
         pipeline.cancelActiveNeuralInference()
+        cachedLeftContext = null
+        cachedRightContext = null
         if (finishInEditor) {
             editor.finishComposingText()
         }
