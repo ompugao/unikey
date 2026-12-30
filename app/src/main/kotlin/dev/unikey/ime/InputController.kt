@@ -1,0 +1,563 @@
+package dev.unikey.ime
+
+import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import dev.unikey.converter.HybridConversionPipeline
+import dev.unikey.converter.input.KanaFlickComposer
+import dev.unikey.converter.input.KanaFlickKey
+import dev.unikey.converter.model.Candidate
+import dev.unikey.converter.model.FlickDirection
+import dev.unikey.converter.model.KeyboardMode
+import dev.unikey.converter.model.QuickSymbolAction
+import dev.unikey.converter.model.QuickSymbolSpec
+import dev.unikey.data.UnikeySettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * Abstraction over Android's [InputConnection] so [InputController] can be unit-tested on the JVM.
+ */
+interface EditorBridge {
+    fun getTextBeforeCursor(maxChars: Int): String
+    fun getTextAfterCursor(maxChars: Int): String
+    fun setComposingText(text: String)
+    fun finishComposingText()
+    fun commitText(text: String, cursorOffsetFromEnd: Int = 0)
+    fun deleteBeforeCursor(length: Int)
+    fun sendKeyEvent(keyCode: Int)
+    fun performEditorAction(actionId: Int): Boolean
+}
+
+class AndroidEditorBridge(
+    private val inputConnectionProvider: () -> InputConnection?,
+) : EditorBridge {
+    private val ic: InputConnection? get() = inputConnectionProvider()
+
+    override fun getTextBeforeCursor(maxChars: Int): String =
+        ic?.getTextBeforeCursor(maxChars, 0)?.toString().orEmpty()
+
+    override fun getTextAfterCursor(maxChars: Int): String =
+        ic?.getTextAfterCursor(maxChars, 0)?.toString().orEmpty()
+
+    override fun setComposingText(text: String) {
+        ic?.setComposingText(text, 1)
+    }
+
+    override fun finishComposingText() {
+        ic?.finishComposingText()
+    }
+
+    override fun commitText(text: String, cursorOffsetFromEnd: Int) {
+        val conn = ic ?: return
+        if (cursorOffsetFromEnd <= 0 || cursorOffsetFromEnd >= text.length) {
+            conn.commitText(text, 1)
+            return
+        }
+        val splitIdx = text.length - cursorOffsetFromEnd
+        val before = text.substring(0, splitIdx)
+        val after = text.substring(splitIdx)
+        conn.beginBatchEdit()
+        conn.commitText(before, 1)
+        conn.commitText(after, 0)
+        conn.endBatchEdit()
+    }
+
+    override fun deleteBeforeCursor(length: Int) {
+        val conn = ic ?: return
+        if (length <= 0) return
+        val selected = conn.getSelectedText(0)
+        if (!selected.isNullOrEmpty()) {
+            conn.commitText("", 1)
+        } else {
+            conn.deleteSurroundingText(length, 0)
+        }
+    }
+
+    override fun sendKeyEvent(keyCode: Int) {
+        val conn = ic ?: return
+        conn.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        conn.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    }
+
+    override fun performEditorAction(actionId: Int): Boolean =
+        ic?.performEditorAction(actionId) ?: false
+}
+
+enum class ShiftState {
+    OFF,
+    SINGLE,
+    CAPS_LOCK,
+}
+
+private sealed interface UndoRecord {
+    data class Committed(val reading: String, val committedText: String) : UndoRecord
+    data class DeletedText(val text: String) : UndoRecord
+    data class ClearedComposing(val reading: String) : UndoRecord
+}
+
+data class ImeUiState(
+    val mode: KeyboardMode = KeyboardMode.KANA,
+    val composingReading: String = "",
+    val displayedComposing: String = "",
+    val candidates: List<Candidate> = emptyList(),
+    val selectedCandidateIndex: Int = -1,
+    val isNeuralPending: Boolean = false,
+    val isZenzaiLoaded: Boolean = false,
+    val shiftState: ShiftState = ShiftState.OFF,
+    val symbolCategory: SymbolCategory = SymbolCategory.BASIC,
+    val emojiCategory: EmojiCategory = EmojiCategory.RECENT,
+    val recentEmojis: List<String> = emptyList(),
+    val canUndo: Boolean = false,
+    val enterActionLabel: String = "改行",
+    val settings: UnikeySettings = UnikeySettings(),
+) {
+    val isComposing: Boolean get() = composingReading.isNotEmpty()
+    val effectiveEnterLabel: String get() = if (isComposing) "確定" else enterActionLabel
+}
+
+/**
+ * Single source of truth for Unikey IME state and actions.
+ * Enforces manual-only mode switching for maximum predictability.
+ */
+class InputController(
+    private val scope: CoroutineScope,
+    private val pipeline: HybridConversionPipeline,
+    private val editor: EditorBridge,
+    private val onRecentEmojisChanged: (List<String>) -> Unit = {},
+) {
+    private val _uiState = MutableStateFlow(ImeUiState())
+    val uiState: StateFlow<ImeUiState> = _uiState.asStateFlow()
+
+    private var conversionJob: Job? = null
+    private var lastUndo: UndoRecord? = null
+    private var imeActionId: Int = EditorInfo.IME_ACTION_NONE
+    private var isMultiLine: Boolean = true
+
+    fun updateSettings(settings: UnikeySettings) {
+        _uiState.update { state ->
+            val mergedRecents = if (state.recentEmojis.isEmpty() && settings.recentEmojis.isNotEmpty()) {
+                settings.recentEmojis
+            } else {
+                state.recentEmojis
+            }
+            state.copy(settings = settings, recentEmojis = mergedRecents)
+        }
+    }
+
+    fun updateZenzaiLoaded(loaded: Boolean) {
+        _uiState.update { it.copy(isZenzaiLoaded = loaded) }
+    }
+
+    fun onStartInput(editorInfo: EditorInfo?) {
+        clearComposingInternal(finishInEditor = false)
+        lastUndo = null
+
+        val imeOptions = editorInfo?.imeOptions ?: 0
+        val action = imeOptions and EditorInfo.IME_MASK_ACTION
+        val noEnterAction = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        val inputType = editorInfo?.inputType ?: 0
+        isMultiLine = (inputType and EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+
+        imeActionId = if (noEnterAction) EditorInfo.IME_ACTION_NONE else action
+        val label = when (imeActionId) {
+            EditorInfo.IME_ACTION_SEARCH -> "検索"
+            EditorInfo.IME_ACTION_SEND -> "送信"
+            EditorInfo.IME_ACTION_GO -> "移動"
+            EditorInfo.IME_ACTION_NEXT -> "次へ"
+            EditorInfo.IME_ACTION_DONE -> "完了"
+            else -> "改行"
+        }
+
+        _uiState.update {
+            it.copy(
+                canUndo = false,
+                enterActionLabel = label,
+                shiftState = ShiftState.OFF,
+            )
+        }
+    }
+
+    fun onFinishInput() {
+        conversionJob?.cancel()
+        pipeline.cancelActiveNeuralInference()
+        clearComposingInternal(finishInEditor = false)
+    }
+
+    /**
+     * Explicit, manual-only mode switch from the Invariant Bottom Dock.
+     */
+    fun selectMode(target: KeyboardMode) {
+        if (_uiState.value.mode == target) return
+        if (_uiState.value.isComposing) {
+            commitCurrentComposing()
+        }
+        _uiState.update { it.copy(mode = target) }
+    }
+
+    fun selectSymbolCategory(category: SymbolCategory) {
+        _uiState.update { it.copy(symbolCategory = category) }
+    }
+
+    fun selectEmojiCategory(category: EmojiCategory) {
+        _uiState.update { it.copy(emojiCategory = category) }
+    }
+
+    fun onEmojiTap(emoji: String) {
+        if (_uiState.value.isComposing) {
+            commitCurrentComposing()
+        }
+        editor.commitText(emoji)
+        clearUndo()
+        val base = _uiState.value.recentEmojis.ifEmpty { EmojiCatalog.defaultRecents }
+        val updated = (listOf(emoji) + base.filterNot { it == emoji }).take(32)
+        _uiState.update { it.copy(recentEmojis = updated) }
+        onRecentEmojisChanged(updated)
+    }
+
+    fun onKanaFlick(key: KanaFlickKey, direction: FlickDirection) {
+        val text = KanaFlickComposer.resolveFlick(key, direction)
+        if (key == KanaFlickKey.PUNCT) {
+            if (_uiState.value.isComposing) {
+                commitCurrentComposing()
+            }
+            editor.commitText(text)
+            clearUndo()
+            return
+        }
+        appendToComposing(text)
+    }
+
+    fun onCycleKanaModifier() {
+        val reading = _uiState.value.composingReading
+        if (reading.isEmpty()) return
+        val updated = KanaFlickComposer.cycleLastCharModifier(reading)
+        if (updated != reading) {
+            updateComposingReading(updated)
+        }
+    }
+
+    fun onCycleScript() {
+        val state = _uiState.value
+        if (!state.isComposing) return
+        val reading = state.composingReading
+        val kata = KanaFlickComposer.hiraganaToKatakana(reading)
+        val halfKata = KanaFlickComposer.toHalfWidthKatakana(reading)
+        val nextText = when (state.displayedComposing) {
+            reading -> kata
+            kata -> if (halfKata != kata) halfKata else reading
+            else -> reading
+        }
+        editor.setComposingText(nextText)
+        _uiState.update { it.copy(displayedComposing = nextText, selectedCandidateIndex = -1) }
+    }
+
+    fun onAlphaKey(baseLower: String) {
+        val state = _uiState.value
+        if (state.isComposing) {
+            commitCurrentComposing()
+        }
+        val output = when (state.shiftState) {
+            ShiftState.OFF -> baseLower
+            ShiftState.SINGLE, ShiftState.CAPS_LOCK -> baseLower.uppercase()
+        }
+        editor.commitText(output)
+        if (state.shiftState == ShiftState.SINGLE) {
+            _uiState.update { it.copy(shiftState = ShiftState.OFF) }
+        }
+        clearUndo()
+    }
+
+    fun onShiftTap() {
+        _uiState.update {
+            val next = when (it.shiftState) {
+                ShiftState.OFF -> ShiftState.SINGLE
+                ShiftState.SINGLE -> ShiftState.CAPS_LOCK
+                ShiftState.CAPS_LOCK -> ShiftState.OFF
+            }
+            it.copy(shiftState = next)
+        }
+    }
+
+    fun onDirectTextCommit(text: String) {
+        if (_uiState.value.isComposing) {
+            commitCurrentComposing()
+        }
+        editor.commitText(text)
+        clearUndo()
+    }
+
+    fun onQuickSymbol(spec: QuickSymbolSpec, direction: FlickDirection) {
+        val state = _uiState.value
+        val action = spec.resolveAction(
+            mode = state.mode,
+            direction = direction,
+            autoAsciiInAlpha = state.settings.autoAsciiQuickPunctuation,
+        )
+        onSymbolAction(action)
+    }
+
+    fun onSymbolAction(action: QuickSymbolAction) {
+        if (_uiState.value.isComposing) {
+            commitCurrentComposing()
+        }
+        editor.commitText(action.text, action.cursorOffsetFromEnd)
+        clearUndo()
+    }
+
+    fun onCandidateSelected(index: Int) {
+        val state = _uiState.value
+        val candidate = state.candidates.getOrNull(index) ?: return
+        val reading = state.composingReading
+        pipeline.recordSelection(reading, candidate.text)
+        commitResolvedText(reading = reading, surface = candidate.text)
+    }
+
+    fun onSpaceTap() {
+        val state = _uiState.value
+        if (state.isComposing) {
+            val candidates = state.candidates
+            if (candidates.isEmpty()) {
+                commitCurrentComposing()
+                return
+            }
+            val nextIdx = (state.selectedCandidateIndex + 1) % candidates.size
+            val preview = candidates[nextIdx].text
+            editor.setComposingText(preview)
+            _uiState.update {
+                it.copy(
+                    selectedCandidateIndex = nextIdx,
+                    displayedComposing = preview,
+                )
+            }
+        } else {
+            editor.commitText(" ")
+            clearUndo()
+        }
+    }
+
+    fun onCursorMoveSteps(steps: Int) {
+        if (steps == 0) return
+        if (_uiState.value.isComposing) {
+            commitCurrentComposing()
+        }
+        val keyCode = if (steps < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+        repeat(kotlin.math.abs(steps)) {
+            editor.sendKeyEvent(keyCode)
+        }
+    }
+
+    fun onEnterTap() {
+        val state = _uiState.value
+        if (state.isComposing) {
+            commitCurrentComposing()
+            return
+        }
+        if (imeActionId != EditorInfo.IME_ACTION_NONE && !isMultiLine) {
+            if (editor.performEditorAction(imeActionId)) {
+                return
+            }
+        }
+        editor.sendKeyEvent(KeyEvent.KEYCODE_ENTER)
+        clearUndo()
+    }
+
+    fun onBackspaceTap() {
+        val state = _uiState.value
+        if (state.isComposing) {
+            val next = state.composingReading.dropLast(1)
+            if (next.isEmpty()) {
+                clearComposingInternal(finishInEditor = false)
+                editor.setComposingText("")
+            } else {
+                updateComposingReading(next)
+            }
+        } else {
+            editor.deleteBeforeCursor(1)
+        }
+    }
+
+    /**
+     * Left-swipe on the invariant top-right Backspace key:
+     * - While composing: clears the entire composing buffer (undoable).
+     * - When idle: deletes the preceding word/clause up to a natural boundary (undoable).
+     */
+    fun onBackspaceSwipeClear() {
+        val state = _uiState.value
+        if (state.isComposing) {
+            val oldReading = state.composingReading
+            clearComposingInternal(finishInEditor = false)
+            editor.setComposingText("")
+            setUndo(UndoRecord.ClearedComposing(oldReading))
+            return
+        }
+        val before = editor.getTextBeforeCursor(24)
+        if (before.isEmpty()) return
+        val deleteLen = computeWordDeleteLength(before)
+        if (deleteLen > 0) {
+            val deleted = before.takeLast(deleteLen)
+            editor.deleteBeforeCursor(deleteLen)
+            setUndo(UndoRecord.DeletedText(deleted))
+        }
+    }
+
+    fun onUndoTap() {
+        val record = lastUndo ?: return
+        lastUndo = null
+        _uiState.update { it.copy(canUndo = false) }
+        when (record) {
+            is UndoRecord.Committed -> {
+                val before = editor.getTextBeforeCursor(record.committedText.length)
+                if (before == record.committedText) {
+                    editor.deleteBeforeCursor(record.committedText.length)
+                    updateComposingReading(record.reading)
+                }
+            }
+            is UndoRecord.DeletedText -> {
+                editor.commitText(record.text)
+            }
+            is UndoRecord.ClearedComposing -> {
+                updateComposingReading(record.reading)
+            }
+        }
+    }
+
+    private fun appendToComposing(text: String) {
+        updateComposingReading(_uiState.value.composingReading + text)
+    }
+
+    private fun updateComposingReading(newReading: String) {
+        conversionJob?.cancel()
+        pipeline.cancelActiveNeuralInference()
+
+        val liveEnabled = _uiState.value.settings.liveConversionEnabled
+        editor.setComposingText(newReading)
+        _uiState.update {
+            it.copy(
+                composingReading = newReading,
+                displayedComposing = newReading,
+                selectedCandidateIndex = -1,
+            )
+        }
+
+        val leftContext = extractLeftContextExcludingComposing(newReading.length)
+        val rightContext = editor.getTextAfterCursor(20)
+        val profile = _uiState.value.settings.userProfile
+
+        conversionJob = scope.launch {
+            pipeline.convert(
+                reading = newReading,
+                leftContext = leftContext,
+                rightContext = rightContext,
+                profile = profile,
+            ).collect { result ->
+                if (_uiState.value.composingReading != newReading) return@collect
+                val currentSel = _uiState.value.selectedCandidateIndex
+                var display = _uiState.value.displayedComposing
+                if (liveEnabled && currentSel < 0 && result.candidates.isNotEmpty()) {
+                    display = result.candidates.first().text
+                    editor.setComposingText(display)
+                }
+                _uiState.update {
+                    it.copy(
+                        candidates = result.candidates,
+                        displayedComposing = display,
+                        isNeuralPending = result.isNeuralPending,
+                        isZenzaiLoaded = result.neuralAvailable,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun extractLeftContextExcludingComposing(composingLen: Int): String {
+        val raw = editor.getTextBeforeCursor(40 + composingLen)
+        return if (raw.length > composingLen) raw.dropLast(composingLen) else ""
+    }
+
+    private fun commitCurrentComposing() {
+        val state = _uiState.value
+        if (!state.isComposing) return
+        val reading = state.composingReading
+        val surface = when {
+            state.selectedCandidateIndex in state.candidates.indices ->
+                state.candidates[state.selectedCandidateIndex].text
+            state.settings.liveConversionEnabled && state.candidates.isNotEmpty() ->
+                state.candidates.first().text
+            else -> state.displayedComposing.ifEmpty { reading }
+        }
+        if (surface != reading) {
+            pipeline.recordSelection(reading, surface)
+        }
+        commitResolvedText(reading = reading, surface = surface)
+    }
+
+    private fun commitResolvedText(reading: String, surface: String) {
+        conversionJob?.cancel()
+        pipeline.cancelActiveNeuralInference()
+        editor.commitText(surface)
+        _uiState.update {
+            it.copy(
+                composingReading = "",
+                displayedComposing = "",
+                candidates = emptyList(),
+                selectedCandidateIndex = -1,
+                isNeuralPending = false,
+            )
+        }
+        setUndo(UndoRecord.Committed(reading = reading, committedText = surface))
+    }
+
+    private fun clearComposingInternal(finishInEditor: Boolean) {
+        conversionJob?.cancel()
+        pipeline.cancelActiveNeuralInference()
+        if (finishInEditor) {
+            editor.finishComposingText()
+        }
+        _uiState.update {
+            it.copy(
+                composingReading = "",
+                displayedComposing = "",
+                candidates = emptyList(),
+                selectedCandidateIndex = -1,
+                isNeuralPending = false,
+            )
+        }
+    }
+
+    private fun setUndo(record: UndoRecord) {
+        lastUndo = record
+        _uiState.update { it.copy(canUndo = true) }
+    }
+
+    private fun clearUndo() {
+        if (lastUndo != null) {
+            lastUndo = null
+            _uiState.update { it.copy(canUndo = false) }
+        }
+    }
+
+    companion object {
+        internal fun computeWordDeleteLength(before: String): Int {
+            if (before.isEmpty()) return 0
+            var idx = before.length - 1
+            // Skip trailing spaces first
+            while (idx > 0 && before[idx].isWhitespace()) {
+                idx--
+            }
+            val boundaryChars = setOf(' ', '\n', '\t', '、', '。', ',', '.', '？', '！', '?', '!', '「', '」', '(', ')')
+            if (before[idx] in boundaryChars) {
+                return before.length - idx
+            }
+            while (idx > 0 && before[idx - 1] !in boundaryChars) {
+                idx--
+            }
+            return before.length - idx
+        }
+    }
+}

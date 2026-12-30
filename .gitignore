@@ -1,0 +1,14 @@
+*.iml
+.gradle
+.kotlin/
+/local.properties
+/.idea
+.DS_Store
+/build
+/*/build
+/captures
+.externalNativeBuild
+.cxx
+/.third_party
+/zenz/src/main/jniLibs
+/zenz/src/main/cpp/include

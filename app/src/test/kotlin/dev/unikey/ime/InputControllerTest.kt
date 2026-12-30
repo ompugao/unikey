@@ -1,0 +1,191 @@
+package dev.unikey.ime
+
+import android.view.KeyEvent
+import dev.unikey.converter.HybridConversionPipeline
+import dev.unikey.converter.dict.FastDictionaryConverter
+import dev.unikey.converter.input.KanaFlickKey
+import dev.unikey.converter.model.FlickDirection
+import dev.unikey.converter.model.InvariantQuickSymbols
+import dev.unikey.converter.model.KeyboardMode
+import dev.unikey.converter.zenz.NeuralConverterBackend
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class InputControllerTest {
+
+    private class FakeEditorBridge : EditorBridge {
+        val committed = StringBuilder()
+        var cursor: Int = 0
+        var composing: String = ""
+        val sentKeyEvents = mutableListOf<Int>()
+
+        override fun getTextBeforeCursor(maxChars: Int): String {
+            val full = committed.substring(0, cursor) + composing
+            return full.takeLast(maxChars)
+        }
+
+        override fun getTextAfterCursor(maxChars: Int): String =
+            committed.substring(cursor).take(maxChars)
+
+        override fun setComposingText(text: String) {
+            composing = text
+        }
+
+        override fun finishComposingText() {
+            if (composing.isNotEmpty()) {
+                committed.insert(cursor, composing)
+                cursor += composing.length
+                composing = ""
+            }
+        }
+
+        override fun commitText(text: String, cursorOffsetFromEnd: Int) {
+            composing = ""
+            committed.insert(cursor, text)
+            cursor += text.length - cursorOffsetFromEnd
+        }
+
+        override fun deleteBeforeCursor(length: Int) {
+            val count = minOf(length, cursor)
+            committed.delete(cursor - count, cursor)
+            cursor -= count
+        }
+
+        override fun sendKeyEvent(keyCode: Int) {
+            sentKeyEvents.add(keyCode)
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (cursor > 0) cursor--
+                KeyEvent.KEYCODE_DPAD_RIGHT -> if (cursor < committed.length) cursor++
+            }
+        }
+
+        override fun performEditorAction(actionId: Int): Boolean = false
+    }
+
+    private class StubNeuralBackend : NeuralConverterBackend {
+        override val isLoaded: Boolean = true
+        override fun cancelPending() {}
+        override suspend fun generateCandidates(
+            prompt: String,
+            maxTokens: Int,
+            maxCandidates: Int,
+        ): List<String> = listOf("今日")
+    }
+
+    private fun createController(scope: TestScope, editor: FakeEditorBridge): InputController {
+        val pipeline = HybridConversionPipeline(
+            dictionary = FastDictionaryConverter(),
+            neuralBackend = StubNeuralBackend(),
+            debounceMs = 0L,
+        )
+        return InputController(scope = scope, pipeline = pipeline, editor = editor)
+    }
+
+    @Test
+    fun modeSwitchingIsStrictlyManual() = runTest {
+        val editor = FakeEditorBridge()
+        val controller = createController(this, editor)
+
+        assertEquals(KeyboardMode.KANA, controller.uiState.value.mode)
+
+        controller.selectMode(KeyboardMode.SYMBOL)
+        assertEquals(KeyboardMode.SYMBOL, controller.uiState.value.mode)
+
+        // Typing a symbol must NOT auto-switch back to KANA
+        controller.onDirectTextCommit("!")
+        assertEquals(KeyboardMode.SYMBOL, controller.uiState.value.mode)
+        assertEquals("!", editor.committed.toString())
+
+        controller.selectMode(KeyboardMode.NUMBER)
+        controller.onDirectTextCommit("7")
+        assertEquals(KeyboardMode.NUMBER, controller.uiState.value.mode)
+        assertEquals("!7", editor.committed.toString())
+    }
+
+    @Test
+    fun quickSymbolBracketPairPlacesCursorInsideAndAllowsTypingInside() = runTest {
+        val editor = FakeEditorBridge()
+        val controller = createController(this, editor)
+
+        val jpBrackets = InvariantQuickSymbols.defaultSpecs[4]
+        controller.onQuickSymbol(jpBrackets, FlickDirection.CENTER)
+        assertEquals("「」", editor.committed.toString())
+        assertEquals(1, editor.cursor)
+
+        controller.selectMode(KeyboardMode.ALPHA)
+        controller.onAlphaKey("a")
+        assertEquals("「a」", editor.committed.toString())
+        assertEquals(2, editor.cursor)
+    }
+
+    @Test
+    fun quickPunctuationSwitchesToAsciiInAlphaModeOnly() = runTest {
+        val editor = FakeEditorBridge()
+        val controller = createController(this, editor)
+        val commaSpec = InvariantQuickSymbols.defaultSpecs[0]
+
+        controller.onQuickSymbol(commaSpec, FlickDirection.CENTER)
+        controller.selectMode(KeyboardMode.ALPHA)
+        controller.onQuickSymbol(commaSpec, FlickDirection.CENTER)
+        assertEquals("、,", editor.committed.toString())
+    }
+
+    @Test
+    fun spaceSwipeMovesCursorAndBackspaceSwipeClearsWithUndo() = runTest {
+        val editor = FakeEditorBridge()
+        val controller = createController(this, editor)
+
+        // Type "きょ" -> "きょう"
+        controller.onKanaFlick(KanaFlickKey.KA, FlickDirection.LEFT) // き
+        controller.onKanaFlick(KanaFlickKey.YA, FlickDirection.DOWN) // よ
+        controller.onCycleKanaModifier() // ょ
+        controller.onKanaFlick(KanaFlickKey.A, FlickDirection.UP) // う
+        advanceUntilIdle()
+
+        assertEquals("きょう", controller.uiState.value.composingReading)
+        assertEquals("今日", controller.uiState.value.candidates.first().text)
+
+        // Swipe left on Backspace clears entire composing buffer and arms Undo
+        controller.onBackspaceSwipeClear()
+        assertFalse(controller.uiState.value.isComposing)
+        assertTrue(controller.uiState.value.canUndo)
+
+        // Undo restores composing buffer
+        controller.onUndoTap()
+        advanceUntilIdle()
+        assertEquals("きょう", controller.uiState.value.composingReading)
+
+        // Select top candidate and test cursor swipe
+        controller.onCandidateSelected(0)
+        assertEquals("今日", editor.committed.toString())
+        assertEquals(2, editor.cursor)
+
+        controller.onCursorMoveSteps(-1)
+        assertEquals(1, editor.cursor)
+        assertEquals(listOf(KeyEvent.KEYCODE_DPAD_LEFT), editor.sentKeyEvents)
+    }
+
+    @Test
+    fun emojiModeCommitsAndTracksRecentsWithoutAutoSwitching() = runTest {
+        val editor = FakeEditorBridge()
+        val controller = createController(this, editor)
+
+        controller.selectMode(KeyboardMode.EMOJI)
+        assertEquals(KeyboardMode.EMOJI, controller.uiState.value.mode)
+
+        controller.selectEmojiCategory(EmojiCategory.SMILEYS)
+        assertEquals(EmojiCategory.SMILEYS, controller.uiState.value.emojiCategory)
+
+        controller.onEmojiTap("🥳")
+        assertEquals("🥳", editor.committed.toString())
+        assertEquals(KeyboardMode.EMOJI, controller.uiState.value.mode)
+        assertEquals("🥳", controller.uiState.value.recentEmojis.first())
+    }
+}

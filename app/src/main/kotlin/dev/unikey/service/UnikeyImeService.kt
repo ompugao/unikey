@@ -1,0 +1,124 @@
+package dev.unikey.service
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.lifecycleScope
+import dev.unikey.MainActivity
+import dev.unikey.converter.HybridConversionPipeline
+import dev.unikey.converter.dict.FastDictionaryConverter
+import dev.unikey.data.ModelManager
+import dev.unikey.data.SettingsRepository
+import dev.unikey.ime.AndroidEditorBridge
+import dev.unikey.ime.InputController
+import dev.unikey.ui.keyboard.UnikeyKeyboardRoot
+import dev.unikey.zenz.ZenzEngine
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+
+/**
+ * Unikey Android InputMethodService hosting the Jetpack Compose Invariant Shell keyboard
+ * and on-device Zenzai neural kana-kanji converter.
+ */
+class UnikeyImeService : LifecycleInputMethodService() {
+
+    private lateinit var settingsRepository: SettingsRepository
+    private lateinit var modelManager: ModelManager
+    private lateinit var zenzEngine: ZenzEngine
+    private lateinit var controller: InputController
+
+    override fun onCreate() {
+        super.onCreate()
+        settingsRepository = SettingsRepository(applicationContext)
+        modelManager = ModelManager(applicationContext)
+        zenzEngine = ZenzEngine()
+
+        val pipeline = HybridConversionPipeline(
+            dictionary = FastDictionaryConverter(),
+            neuralBackend = zenzEngine,
+            debounceMs = 60L,
+        )
+        val editorBridge = AndroidEditorBridge { currentInputConnection }
+        controller = InputController(
+            scope = lifecycleScope,
+            pipeline = pipeline,
+            editor = editorBridge,
+            onRecentEmojisChanged = { recents ->
+                lifecycleScope.launch {
+                    settingsRepository.saveRecentEmojis(recents)
+                }
+            },
+        )
+
+        lifecycleScope.launch {
+            settingsRepository.settingsFlow.collectLatest { settings ->
+                controller.updateSettings(settings)
+                ensureZenzaiModelLoaded(settings.customModelPath)
+            }
+        }
+    }
+
+    override fun onCreateInputView(): View {
+        val composeView = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                UnikeyKeyboardRoot(
+                    controller = controller,
+                    onOpenSettings = {
+                        val intent = Intent(this@UnikeyImeService, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                    },
+                    onPaste = {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val clip = cm?.primaryClip
+                        val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@UnikeyImeService)?.toString()
+                        if (!text.isNullOrEmpty()) {
+                            controller.onDirectTextCommit(text)
+                        }
+                    },
+                )
+            }
+        }
+        attachComposeTreeOwners(composeView)
+        return composeView
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        controller.onStartInput(info)
+        lifecycleScope.launch {
+            ensureZenzaiModelLoaded(controller.uiState.value.settings.customModelPath)
+        }
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        super.onFinishInputView(finishingInput)
+        controller.onFinishInput()
+    }
+
+    override fun onDestroy() {
+        lifecycleScope.launch {
+            zenzEngine.release()
+        }
+        super.onDestroy()
+    }
+
+    private suspend fun ensureZenzaiModelLoaded(customModelPath: String) {
+        val modelFile = modelManager.resolveActiveModelFile(customModelPath)
+        if (modelFile == null) {
+            if (zenzEngine.isLoaded) {
+                zenzEngine.release()
+            }
+            controller.updateZenzaiLoaded(false)
+            return
+        }
+        val loaded = zenzEngine.loadModel(modelFile)
+        controller.updateZenzaiLoaded(loaded)
+    }
+}
