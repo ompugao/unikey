@@ -271,4 +271,48 @@ class InputControllerTest {
         val nextLookup = dict.lookup("せいど")
         assertEquals("精度", nextLookup.first().text)
     }
+
+    @Test
+    fun partialCandidateCommitKeepsRemainingReadingAndResetsExpansion() = runTest {
+        val editor = FakeEditorBridge()
+        val dict = FastDictionaryConverter()
+        val noZenz = object : NeuralConverterBackend {
+            override val isLoaded: Boolean = false
+            override fun cancelPending() {}
+            override suspend fun generateCandidates(prompt: String, maxTokens: Int, maxCandidates: Int): List<String> =
+                emptyList()
+        }
+        val pipeline = HybridConversionPipeline(dict, noZenz, debounceMs = 0L)
+        val controller = InputController(scope = this, pipeline = pipeline, editor = editor)
+
+        // Type "へんかんせいど" (変換 + 制度/精度)
+        controller.onKanaFlick(KanaFlickKey.HA, FlickDirection.RIGHT) // へ
+        controller.onKanaFlick(KanaFlickKey.WA, FlickDirection.UP) // ん
+        controller.onKanaFlick(KanaFlickKey.KA, FlickDirection.CENTER) // か
+        controller.onKanaFlick(KanaFlickKey.WA, FlickDirection.UP) // ん
+        controller.onKanaFlick(KanaFlickKey.SA, FlickDirection.RIGHT) // せ
+        controller.onKanaFlick(KanaFlickKey.A, FlickDirection.LEFT) // い
+        controller.onKanaFlick(KanaFlickKey.TA, FlickDirection.DOWN) // と
+        controller.onCycleKanaModifier() // ど
+        advanceUntilIdle()
+
+        assertEquals("へんかんせいど", controller.uiState.value.composingReading)
+
+        // Toggle expanded candidate view on
+        controller.toggleCandidateExpanded()
+        assertTrue(controller.uiState.value.isCandidateExpanded)
+
+        // Select partial candidate "変換" (consumedReadingLength == 4)
+        val partialIdx = controller.uiState.value.candidates.indexOfFirst {
+            it.isPartial && it.text == "変換" && it.consumedReadingLength == 4
+        }
+        assertTrue("Expected partial candidate 変換", partialIdx >= 0)
+        controller.onCandidateSelected(partialIdx)
+        advanceUntilIdle()
+
+        assertEquals("変換", editor.committed.toString())
+        assertEquals("せいど", controller.uiState.value.composingReading)
+        assertFalse(controller.uiState.value.isCandidateExpanded)
+        assertTrue(controller.uiState.value.candidates.any { !it.isPartial && it.text == "精度" })
+    }
 }

@@ -13,12 +13,13 @@ import kotlinx.coroutines.flow.flow
 
 /**
  * Two-stage offline conversion pipeline:
- * 1. Emits dictionary/history/literal candidates immediately (<5ms) for zero typing lag.
+ * 1. Emits user-dictionary, learning-history, Mozc UKD1 dictionary, Viterbi, and literal candidates
+ *    immediately (<5ms) for zero typing lag.
  * 2. After [debounceMs], invokes [neuralBackend] (Zenzai) and merges context-aware candidates
- *    at the top of the list with deduplication.
+ *    right after explicit user-dictionary entries, keeping full homophone/kanji/partial coverage.
  */
 class HybridConversionPipeline(
-    private val dictionary: FastDictionaryConverter = FastDictionaryConverter(),
+    val dictionary: FastDictionaryConverter = FastDictionaryConverter(),
     private val neuralBackend: NeuralConverterBackend,
     private val debounceMs: Long = 60L,
 ) {
@@ -35,10 +36,17 @@ class HybridConversionPipeline(
         leftContext: String = "",
         rightContext: String = "",
         profile: String = "",
-        maxCandidates: Int = 12,
+        maxCandidates: Int = FastDictionaryConverter.DEFAULT_MAX_RESULTS,
     ): Flow<ConversionResult> = flow {
         if (reading.isEmpty()) {
-            emit(ConversionResult(reading = "", candidates = emptyList(), isNeuralPending = false, neuralAvailable = neuralBackend.isLoaded))
+            emit(
+                ConversionResult(
+                    reading = "",
+                    candidates = emptyList(),
+                    isNeuralPending = false,
+                    neuralAvailable = neuralBackend.isLoaded,
+                )
+            )
             return@flow
         }
 
@@ -70,7 +78,7 @@ class HybridConversionPipeline(
         )
 
         val neuralOutputs = try {
-            neuralBackend.generateCandidates(prompt = prompt, maxTokens = 48, maxCandidates = 3)
+            neuralBackend.generateCandidates(prompt = prompt, maxTokens = 48, maxCandidates = 4)
         } catch (ce: CancellationException) {
             neuralBackend.cancelPending()
             throw ce
@@ -101,22 +109,51 @@ class HybridConversionPipeline(
         fastCandidates: List<Candidate>,
         maxCandidates: Int,
     ): List<Candidate> {
-        val seen = LinkedHashSet<String>()
+        val seenFull = LinkedHashSet<String>()
+        val seenPartial = LinkedHashSet<String>()
         val merged = ArrayList<Candidate>(maxCandidates)
 
+        fun addCandidate(candidate: Candidate) {
+            if (merged.size >= maxCandidates) return
+            if (candidate.isPartial) {
+                val key = "${candidate.consumedReadingLength}:${candidate.text}"
+                if (candidate.text !in seenFull && seenPartial.add(key)) {
+                    merged.add(candidate)
+                }
+            } else {
+                if (candidate.text.isNotEmpty() && seenFull.add(candidate.text)) {
+                    merged.add(candidate)
+                }
+            }
+        }
+
+        // 1. Explicit user dictionary entries always take top priority
+        for (candidate in fastCandidates) {
+            if (!candidate.isPartial && candidate.source == CandidateSource.USER_DICTIONARY) {
+                addCandidate(candidate)
+            }
+        }
+
+        // 2. Context-aware Zenzai neural candidates
         for (text in neuralOutputs) {
             val cleaned = text.trim()
-            if (cleaned.isNotEmpty() && seen.add(cleaned)) {
-                merged.add(Candidate(text = cleaned, reading = reading, source = CandidateSource.ZENZAI))
+            if (cleaned.isNotEmpty()) {
+                addCandidate(
+                    Candidate(
+                        text = cleaned,
+                        reading = reading,
+                        source = CandidateSource.ZENZAI,
+                        consumedReadingLength = reading.length,
+                    )
+                )
             }
         }
 
+        // 3. History, full Mozc dictionary homophones/kanji, literals, Viterbi, prefix, and partial candidates
         for (candidate in fastCandidates) {
-            if (seen.add(candidate.text)) {
-                merged.add(candidate)
-            }
+            addCandidate(candidate)
         }
 
-        return merged.take(maxCandidates)
+        return merged
     }
 }

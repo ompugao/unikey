@@ -16,6 +16,7 @@ import androidx.lifecycle.lifecycleScope
 import dev.unikey.MainActivity
 import dev.unikey.converter.HybridConversionPipeline
 import dev.unikey.converter.dict.FastDictionaryConverter
+import dev.unikey.data.DictionaryManager
 import dev.unikey.data.ModelManager
 import dev.unikey.data.SettingsRepository
 import dev.unikey.ime.AndroidEditorBridge
@@ -28,12 +29,15 @@ import kotlinx.coroutines.launch
 
 /**
  * Unikey Android InputMethodService hosting the Jetpack Compose Invariant Shell keyboard,
- * on-device Zenzai neural kana-kanji converter, and Android 11+ Inline Autofill (Bitwarden).
+ * bundled Mozc UKD1 dictionary + user dictionary + persistent history, on-device Zenzai neural
+ * kana-kanji converter, and Android 11+ Inline Autofill (Bitwarden).
  */
 class UnikeyImeService : LifecycleInputMethodService() {
 
     private lateinit var settingsRepository: SettingsRepository
     private lateinit var modelManager: ModelManager
+    private lateinit var dictionaryManager: DictionaryManager
+    private lateinit var dictionaryConverter: FastDictionaryConverter
     private lateinit var zenzEngine: ZenzEngine
     private lateinit var controller: InputController
     private val inlineAutofillManager = InlineAutofillManager()
@@ -42,10 +46,19 @@ class UnikeyImeService : LifecycleInputMethodService() {
         super.onCreate()
         settingsRepository = SettingsRepository(applicationContext)
         modelManager = ModelManager(applicationContext)
+        dictionaryManager = DictionaryManager(applicationContext)
         zenzEngine = ZenzEngine()
 
+        dictionaryConverter = FastDictionaryConverter(
+            onHistoryChanged = { snapshot ->
+                lifecycleScope.launch {
+                    dictionaryManager.saveHistory(snapshot)
+                }
+            },
+        )
+
         val pipeline = HybridConversionPipeline(
-            dictionary = FastDictionaryConverter(),
+            dictionary = dictionaryConverter,
             neuralBackend = zenzEngine,
             debounceMs = 60L,
         )
@@ -61,9 +74,22 @@ class UnikeyImeService : LifecycleInputMethodService() {
             },
         )
 
+        // Load persistent conversion history and memory-mapped Mozc UKD1 dictionary off the main thread
+        lifecycleScope.launch {
+            val savedHistory = dictionaryManager.loadHistory()
+            if (savedHistory.isNotEmpty()) {
+                dictionaryConverter.loadHistory(savedHistory)
+            }
+            val systemDict = dictionaryManager.loadOrExtractSystemDictionary()
+            if (systemDict != null) {
+                dictionaryConverter.attachBinaryDictionary(systemDict)
+            }
+        }
+
         lifecycleScope.launch {
             settingsRepository.settingsFlow.collectLatest { settings ->
                 controller.updateSettings(settings)
+                dictionaryConverter.setUserDictionary(settings.userDictionary)
                 ensureZenzaiModelLoaded(settings.customModelPath)
             }
         }
@@ -131,6 +157,7 @@ class UnikeyImeService : LifecycleInputMethodService() {
 
     override fun onDestroy() {
         inlineAutofillManager.clear()
+        dictionaryManager.close()
         lifecycleScope.launch {
             zenzEngine.release()
         }

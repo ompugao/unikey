@@ -5,19 +5,77 @@ import dev.unikey.converter.model.Candidate
 import dev.unikey.converter.model.CandidateSource
 import java.util.LinkedHashMap
 
+data class UserDictEntry(
+    val reading: String,
+    val surface: String,
+)
+
 /**
- * Lightweight, zero-latency (<5ms) on-device Japanese dictionary and user history cache.
- * Provides instant candidates before Zenzai finishes inferring, and acts as an offline fallback
- * when no GGUF model has been downloaded yet.
+ * High-coverage, low-latency on-device Japanese dictionary, Viterbi multi-clause converter,
+ * user dictionary, and persistent learning cache.
+ *
+ * When a compiled Mozc UKD1 [BinaryDictionaryStore] is attached, exact lookups cover hundreds of
+ * thousands of compounds, homophones, and JIS single kanji in <1ms via mmap binary search, and
+ * N-best Viterbi segmentation handles arbitrary multi-word phrases even without Zenzai.
  */
 class FastDictionaryConverter(
-    private val maxHistoryEntries: Int = 512,
+    private val maxHistoryEntries: Int = 1024,
+    initialBinaryDict: BinaryDictionaryStore? = null,
+    private val onHistoryChanged: ((Map<String, List<String>>) -> Unit)? = null,
 ) {
+    @Volatile
+    private var binaryDict: BinaryDictionaryStore? = initialBinaryDict
+
+    private val userDictionary: LinkedHashMap<String, MutableList<String>> = LinkedHashMap()
+
     private val userHistory: LinkedHashMap<String, MutableList<String>> =
-        object : LinkedHashMap<String, MutableList<String>>(64, 0.75f, true) {
+        object : LinkedHashMap<String, MutableList<String>>(128, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableList<String>>?): Boolean =
                 size > maxHistoryEntries
         }
+
+    val isLargeDictionaryLoaded: Boolean
+        get() = binaryDict != null
+
+    fun attachBinaryDictionary(store: BinaryDictionaryStore) {
+        binaryDict = store
+    }
+
+    @Synchronized
+    fun setUserDictionary(entries: List<UserDictEntry>) {
+        userDictionary.clear()
+        for (entry in entries) {
+            val r = entry.reading.trim()
+            val s = entry.surface.trim()
+            if (r.isEmpty() || s.isEmpty()) continue
+            val list = userDictionary.getOrPut(r) { mutableListOf() }
+            if (s !in list) {
+                list.add(s)
+            }
+        }
+    }
+
+    @Synchronized
+    fun loadHistory(entries: Map<String, List<String>>) {
+        userHistory.clear()
+        for ((reading, surfaces) in entries) {
+            val r = reading.trim()
+            if (r.isEmpty()) continue
+            val clean = surfaces.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_HISTORY_PER_READING)
+            if (clean.isNotEmpty()) {
+                userHistory[r] = clean.toMutableList()
+            }
+        }
+    }
+
+    @Synchronized
+    fun snapshotHistory(): Map<String, List<String>> {
+        val copy = LinkedHashMap<String, List<String>>(userHistory.size)
+        for ((k, v) in userHistory) {
+            copy[k] = v.toList()
+        }
+        return copy
+    }
 
     @Synchronized
     fun recordSelection(reading: String, surface: String) {
@@ -25,92 +83,302 @@ class FastDictionaryConverter(
         val list = userHistory.getOrPut(reading) { mutableListOf() }
         list.remove(surface)
         list.add(0, surface)
-        if (list.size > 6) {
-            list.subList(6, list.size).clear()
+        if (list.size > MAX_HISTORY_PER_READING) {
+            list.subList(MAX_HISTORY_PER_READING, list.size).clear()
         }
+        onHistoryChanged?.invoke(snapshotHistory())
     }
 
     @Synchronized
-    fun lookup(reading: String, maxResults: Int = 12): List<Candidate> {
-        if (reading.isEmpty()) return emptyList()
-        val seen = LinkedHashSet<String>()
-        val results = mutableListOf<Candidate>()
+    fun lookup(reading: String, maxResults: Int = DEFAULT_MAX_RESULTS): List<Candidate> {
+        if (reading.isEmpty() || maxResults <= 0) return emptyList()
 
-        fun addCandidate(text: String, source: CandidateSource) {
-            if (text.isNotEmpty() && seen.add(text)) {
-                results.add(Candidate(text = text, reading = reading, source = source))
+        val seenFull = LinkedHashSet<String>()
+        val results = ArrayList<Candidate>(minOf(maxResults, 64))
+
+        fun addFull(text: String, source: CandidateSource) {
+            if (text.isNotEmpty() && results.size < maxResults && seenFull.add(text)) {
+                results.add(
+                    Candidate(
+                        text = text,
+                        reading = reading,
+                        source = source,
+                        consumedReadingLength = reading.length,
+                    )
+                )
             }
         }
 
-        // 1. Exact user history matches
-        userHistory[reading]?.forEach { addCandidate(it, CandidateSource.USER_HISTORY) }
+        // 1. User dictionary exact matches (highest local priority)
+        userDictionary[reading]?.forEach { addFull(it, CandidateSource.USER_DICTIONARY) }
 
-        // 2. Exact built-in dictionary matches
-        builtinEntries[reading]?.forEach { addCandidate(it, CandidateSource.DICTIONARY) }
+        // 2. User learning history exact matches
+        userHistory[reading]?.forEach { addFull(it, CandidateSource.USER_HISTORY) }
 
-        // 3. Greedy multi-segment fallback for longer phrases when exact match is absent
-        if (reading.length >= 4 && builtinEntries[reading] == null) {
-            val segmented = segmentConvert(reading)
-            if (segmented != null && segmented != reading) {
-                addCandidate(segmented, CandidateSource.DICTIONARY)
+        // 3. Collect exact dictionary matches (large binary dict + built-in fallback/symbol readings)
+        val dict = binaryDict
+        val exactDictSurfaces = ArrayList<String>()
+        if (dict != null) {
+            for (hit in dict.exactLookup(reading, maxResults = maxResults)) {
+                exactDictSurfaces.add(hit.surface)
+            }
+        }
+        builtinEntries[reading]?.forEach { exactDictSurfaces.add(it) }
+
+        // Add top exact matches first so common words appear immediately
+        val topBatch = exactDictSurfaces.take(TOP_DIRECT_BEFORE_LITERALS)
+        for (surface in topBatch) {
+            addFull(surface, CandidateSource.DICTIONARY)
+        }
+
+        // 4. N-best Viterbi multi-clause conversion when exact matches are sparse or input is multi-char
+        val viterbiCandidates = if (reading.length in 2..MAX_VITERBI_READING_LEN) {
+            viterbiConvert(reading, dict, nBest = 6)
+        } else {
+            emptyList()
+        }
+        val exactNonLiteralCount = exactDictSurfaces.count { it != reading }
+        if (exactNonLiteralCount <= 1) {
+            for (seg in viterbiCandidates) {
+                addFull(seg, CandidateSource.DICTIONARY)
             }
         }
 
-        // 4. Prefix prediction matches (for shorter inputs)
-        if (reading.length in 2..8 && results.size < maxResults) {
-            for ((key, surfaces) in userHistory) {
-                if (key.length > reading.length && key.startsWith(reading)) {
-                    surfaces.firstOrNull()?.let { addCandidate(it, CandidateSource.USER_HISTORY) }
-                    if (results.size >= maxResults) break
-                }
-            }
-            for ((key, surfaces) in builtinEntries) {
-                if (key.length > reading.length && key.startsWith(reading)) {
-                    surfaces.firstOrNull()?.let { addCandidate(it, CandidateSource.DICTIONARY) }
-                    if (results.size >= maxResults) break
-                }
-            }
-        }
-
-        // 5. Literal forms: Hiragana, Katakana, Half-width Katakana
-        addCandidate(reading, CandidateSource.LITERAL)
+        // 5. Literal forms (Hiragana, Katakana, Half-width Katakana) kept reachable before long homophone/kanji tails
+        addFull(reading, CandidateSource.LITERAL)
         val katakana = KanaFlickComposer.hiraganaToKatakana(reading)
-        addCandidate(katakana, CandidateSource.LITERAL)
+        addFull(katakana, CandidateSource.LITERAL)
         val halfKatakana = KanaFlickComposer.toHalfWidthKatakana(reading)
         if (halfKatakana != katakana) {
-            addCandidate(halfKatakana, CandidateSource.LITERAL)
+            addFull(halfKatakana, CandidateSource.LITERAL)
         }
 
-        return results.take(maxResults)
-    }
+        // 6. Remaining exact dictionary matches (homophones, idioms, and full JIS single-kanji table)
+        if (exactDictSurfaces.size > TOP_DIRECT_BEFORE_LITERALS) {
+            for (i in TOP_DIRECT_BEFORE_LITERALS until exactDictSurfaces.size) {
+                addFull(exactDictSurfaces[i], CandidateSource.DICTIONARY)
+            }
+        }
 
-    private fun segmentConvert(reading: String): String? {
-        val sb = StringBuilder()
-        var i = 0
-        var convertedAny = false
-        while (i < reading.length) {
-            var matched = false
-            val maxEnd = minOf(reading.length, i + 8)
-            for (end in maxEnd downTo i + 2) {
-                val sub = reading.substring(i, end)
-                val hit = userHistory[sub]?.firstOrNull() ?: builtinEntries[sub]?.firstOrNull()
-                if (hit != null) {
-                    sb.append(hit)
-                    i = end
-                    matched = true
-                    convertedAny = true
-                    break
+        // Add Viterbi alternatives after exact matches if not already added
+        if (exactNonLiteralCount > 1) {
+            for (seg in viterbiCandidates) {
+                addFull(seg, CandidateSource.DICTIONARY)
+            }
+        }
+
+        // 7. Prefix completion predictions (for medium-length readings)
+        if (reading.length in 2..10 && results.size < maxResults) {
+            var prefixBudget = 6
+            for ((key, surfaces) in userDictionary) {
+                if (prefixBudget <= 0 || results.size >= maxResults) break
+                if (key.length > reading.length && key.startsWith(reading)) {
+                    surfaces.firstOrNull()?.let {
+                        addFull(it, CandidateSource.USER_DICTIONARY)
+                        prefixBudget--
+                    }
                 }
             }
-            if (!matched) {
-                sb.append(reading[i])
-                i++
+            for ((key, surfaces) in userHistory) {
+                if (prefixBudget <= 0 || results.size >= maxResults) break
+                if (key.length > reading.length && key.startsWith(reading)) {
+                    surfaces.firstOrNull()?.let {
+                        addFull(it, CandidateSource.USER_HISTORY)
+                        prefixBudget--
+                    }
+                }
+            }
+            if (dict != null && prefixBudget > 0 && results.size < maxResults) {
+                for (hit in dict.prefixLookup(reading, maxResults = prefixBudget)) {
+                    addFull(hit.entry.surface, CandidateSource.DICTIONARY)
+                }
+            } else if (prefixBudget > 0 && results.size < maxResults) {
+                for ((key, surfaces) in builtinEntries) {
+                    if (prefixBudget <= 0 || results.size >= maxResults) break
+                    if (key.length > reading.length && key.startsWith(reading)) {
+                        surfaces.firstOrNull()?.let {
+                            addFull(it, CandidateSource.DICTIONARY)
+                            prefixBudget--
+                        }
+                    }
+                }
             }
         }
-        return if (convertedAny) sb.toString() else null
+
+        // 8. Partial-prefix candidates (allows committing a leading word/kanji and continuing with the rest)
+        if (reading.length >= 2 && results.size < maxResults) {
+            addPartialPrefixCandidates(reading, dict, seenFull, results, maxResults)
+        }
+
+        return results
+    }
+
+    private fun addPartialPrefixCandidates(
+        reading: String,
+        dict: BinaryDictionaryStore?,
+        seenFull: Set<String>,
+        results: MutableList<Candidate>,
+        maxResults: Int,
+    ) {
+        val seenPartial = HashSet<String>()
+        var added = 0
+        val maxPartial = minOf(8, maxResults - results.size)
+        val maxPrefixLen = minOf(reading.length - 1, 10)
+
+        for (len in maxPrefixLen downTo 1) {
+            if (added >= maxPartial) break
+            val sub = reading.substring(0, len)
+            val hits = lookupTopSurfacesForSpan(sub, dict, maxHits = if (len >= 2) 2 else 1)
+            for (surface in hits) {
+                if (added >= maxPartial) break
+                if (surface == sub || surface in seenFull) continue
+                val key = "$len:$surface"
+                if (seenPartial.add(key)) {
+                    results.add(
+                        Candidate(
+                            text = surface,
+                            reading = reading,
+                            source = CandidateSource.DICTIONARY,
+                            consumedReadingLength = len,
+                        )
+                    )
+                    added++
+                }
+            }
+        }
+    }
+
+    private fun lookupTopSurfacesForSpan(
+        sub: String,
+        dict: BinaryDictionaryStore?,
+        maxHits: Int,
+    ): List<String> {
+        val out = ArrayList<String>(maxHits)
+        userDictionary[sub]?.forEach { if (out.size < maxHits && it !in out) out.add(it) }
+        userHistory[sub]?.forEach { if (out.size < maxHits && it !in out) out.add(it) }
+        if (out.size < maxHits && dict != null) {
+            for (entry in dict.exactLookup(sub, maxResults = maxHits)) {
+                if (out.size >= maxHits) break
+                if (entry.surface !in out) out.add(entry.surface)
+            }
+        }
+        if (out.size < maxHits) {
+            builtinEntries[sub]?.forEach { if (out.size < maxHits && it !in out) out.add(it) }
+        }
+        return out
+    }
+
+    private data class ViterbiPath(
+        val text: String,
+        val cost: Int,
+    )
+
+    private fun viterbiConvert(
+        reading: String,
+        dict: BinaryDictionaryStore?,
+        nBest: Int,
+    ): List<String> {
+        val n = reading.length
+        val beamWidth = nBest.coerceIn(1, 8)
+        val dp = Array(n + 1) { ArrayList<ViterbiPath>(beamWidth * 2) }
+        dp[0].add(ViterbiPath(text = "", cost = 0))
+
+        for (i in 0 until n) {
+            val prevPaths = dp[i]
+            if (prevPaths.isEmpty()) continue
+
+            val maxEnd = minOf(n, i + MAX_VITERBI_WORD_LEN)
+            for (end in (i + 1)..maxEnd) {
+                val sub = reading.substring(i, end)
+                val edges = collectSpanEdges(sub, dict, allowSingleFallback = (end == i + 1))
+                if (edges.isEmpty()) continue
+
+                val targetBucket = dp[end]
+                for (prev in prevPaths) {
+                    for (edge in edges) {
+                        val nextCost = prev.cost + edge.cost + VITERBI_SEGMENT_PENALTY
+                        targetBucket.add(ViterbiPath(text = prev.text + edge.surface, cost = nextCost))
+                    }
+                }
+                if (targetBucket.size > beamWidth * 3) {
+                    pruneBeam(targetBucket, beamWidth)
+                }
+            }
+            if (i + 1 <= n && dp[i + 1].size > beamWidth) {
+                pruneBeam(dp[i + 1], beamWidth)
+            }
+        }
+
+        val finalPaths = dp[n]
+        pruneBeam(finalPaths, beamWidth)
+        return finalPaths
+            .map { it.text }
+            .filter { it.isNotEmpty() && it != reading }
+            .distinct()
+    }
+
+    private fun collectSpanEdges(
+        sub: String,
+        dict: BinaryDictionaryStore?,
+        allowSingleFallback: Boolean,
+    ): List<DictEntry> {
+        val edges = ArrayList<DictEntry>(4)
+        val seen = HashSet<String>(6)
+
+        userDictionary[sub]?.firstOrNull()?.let { s ->
+            if (seen.add(s)) edges.add(DictEntry(s, 1500))
+        }
+        userHistory[sub]?.firstOrNull()?.let { s ->
+            if (seen.add(s)) edges.add(DictEntry(s, 2000))
+        }
+        if (dict != null) {
+            for (entry in dict.exactLookup(sub, maxResults = 4)) {
+                if (edges.size >= 4) break
+                if (seen.add(entry.surface)) {
+                    val adjustedCost = if (sub.length == 1 && entry.surface.length == 1 && entry.surface[0] in '\u30A1'..'\u30F6') {
+                        entry.cost + 2800
+                    } else {
+                        entry.cost
+                    }
+                    edges.add(DictEntry(entry.surface, adjustedCost))
+                }
+            }
+        } else {
+            builtinEntries[sub]?.take(2)?.forEachIndexed { idx, s ->
+                if (seen.add(s)) edges.add(DictEntry(s, 4000 + idx * 500))
+            }
+        }
+
+        if (allowSingleFallback && seen.add(sub)) {
+            edges.add(DictEntry(sub, VITERBI_UNKNOWN_CHAR_COST))
+        }
+        return edges
+    }
+
+    private fun pruneBeam(paths: ArrayList<ViterbiPath>, beamWidth: Int) {
+        if (paths.size <= 1) return
+        paths.sortBy { it.cost }
+        val kept = ArrayList<ViterbiPath>(beamWidth)
+        val seen = HashSet<String>(beamWidth * 2)
+        for (p in paths) {
+            if (seen.add(p.text)) {
+                kept.add(p)
+                if (kept.size >= beamWidth) break
+            }
+        }
+        paths.clear()
+        paths.addAll(kept)
     }
 
     companion object {
+        const val DEFAULT_MAX_RESULTS: Int = 40
+        private const val MAX_HISTORY_PER_READING: Int = 8
+        private const val TOP_DIRECT_BEFORE_LITERALS: Int = 10
+        private const val MAX_VITERBI_READING_LEN: Int = 40
+        private const val MAX_VITERBI_WORD_LEN: Int = 14
+        private const val VITERBI_SEGMENT_PENALTY: Int = 2600
+        private const val VITERBI_UNKNOWN_CHAR_COST: Int = 13500
+
         private val builtinEntries: Map<String, List<String>> = mapOf(
             // Greetings & common phrases
             "おはよう" to listOf("おはよう", "おはようございます"),
@@ -136,7 +404,7 @@ class FastDictionaryConverter(
             // Time & dates
             "きょう" to listOf("今日", "教", "強", "京"),
             "あした" to listOf("明日", "あした"),
-            "きのう" to listOf("昨日", "きのう"),
+            "きのう" to listOf("昨日", "機能", "帰納", "きのう"),
             "いま" to listOf("今", "居間"),
             "じかん" to listOf("時間"),
             "よてい" to listOf("予定"),
@@ -179,7 +447,6 @@ class FastDictionaryConverter(
             "ふまん" to listOf("不満"),
             "かいけつ" to listOf("解決"),
             "せってい" to listOf("設定"),
-            "きのう" to listOf("昨日", "機能", "帰納"),
             "そうさ" to listOf("操作", "捜査"),
             "もじ" to listOf("文字"),
             "きごう" to listOf("記号"),
@@ -235,7 +502,7 @@ class FastDictionaryConverter(
             "いく" to listOf("行く", "いく"),
             "くる" to listOf("来る", "くる"),
             "みる" to listOf("見る", "観る", "みる"),
-            "つかう" to listOf("使う", "使う"),
+            "つかう" to listOf("使う"),
             "つくる" to listOf("作る", "創る", "造る"),
             "おもう" to listOf("思う"),
             "かんがえる" to listOf("考える"),

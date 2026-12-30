@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import dev.unikey.converter.dict.UserDictEntry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -28,6 +29,7 @@ data class UnikeySettings(
     val userProfile: String = "",
     val customModelPath: String = "",
     val recentEmojis: List<String> = emptyList(),
+    val userDictionary: List<UserDictEntry> = emptyList(),
 ) {
     val hapticFeedbackEnabled: Boolean get() = hapticLevel != HapticLevel.OFF
 }
@@ -41,6 +43,7 @@ class SettingsRepository(private val context: Context) {
         val USER_PROFILE = stringPreferencesKey("user_profile")
         val CUSTOM_MODEL_PATH = stringPreferencesKey("custom_model_path")
         val RECENT_EMOJIS = stringPreferencesKey("recent_emojis")
+        val USER_DICTIONARY = stringPreferencesKey("user_dictionary")
     }
 
     val settingsFlow: Flow<UnikeySettings> = context.unikeyDataStore.data.map { prefs ->
@@ -48,11 +51,13 @@ class SettingsRepository(private val context: Context) {
         val parsedRecents = if (rawRecent.isBlank()) {
             emptyList()
         } else {
-            rawRecent.split('\u001F').filter { it.isNotEmpty() }
+            rawRecent.split(RECORD_SEP).filter { it.isNotEmpty() }
         }
         val level = prefs[Keys.HAPTIC_LEVEL]
             ?.let { runCatching { HapticLevel.valueOf(it) }.getOrNull() }
             ?: HapticLevel.LIGHT
+
+        val parsedUserDict = parseUserDictionary(prefs[Keys.USER_DICTIONARY].orEmpty())
 
         UnikeySettings(
             liveConversionEnabled = prefs[Keys.LIVE_CONVERSION] ?: false,
@@ -62,6 +67,7 @@ class SettingsRepository(private val context: Context) {
             userProfile = prefs[Keys.USER_PROFILE] ?: "",
             customModelPath = prefs[Keys.CUSTOM_MODEL_PATH] ?: "",
             recentEmojis = parsedRecents,
+            userDictionary = parsedUserDict,
         )
     }
 
@@ -91,7 +97,54 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun saveRecentEmojis(emojis: List<String>) {
         context.unikeyDataStore.edit {
-            it[Keys.RECENT_EMOJIS] = emojis.take(32).joinToString("\u001F")
+            it[Keys.RECENT_EMOJIS] = emojis.take(32).joinToString(RECORD_SEP.toString())
         }
+    }
+
+    suspend fun addUserDictEntry(reading: String, surface: String) {
+        val cleanReading = sanitizeField(reading)
+        val cleanSurface = sanitizeField(surface)
+        if (cleanReading.isEmpty() || cleanSurface.isEmpty()) return
+        context.unikeyDataStore.edit { prefs ->
+            val current = parseUserDictionary(prefs[Keys.USER_DICTIONARY].orEmpty())
+            val entry = UserDictEntry(reading = cleanReading, surface = cleanSurface)
+            val updated = (listOf(entry) + current.filterNot { it == entry }).take(MAX_USER_DICT_ENTRIES)
+            prefs[Keys.USER_DICTIONARY] = encodeUserDictionary(updated)
+        }
+    }
+
+    suspend fun removeUserDictEntry(entry: UserDictEntry) {
+        context.unikeyDataStore.edit { prefs ->
+            val current = parseUserDictionary(prefs[Keys.USER_DICTIONARY].orEmpty())
+            val updated = current.filterNot { it == entry }
+            prefs[Keys.USER_DICTIONARY] = encodeUserDictionary(updated)
+        }
+    }
+
+    companion object {
+        private const val RECORD_SEP = '\u001F'
+        private const val FIELD_SEP = '\u001E'
+        private const val MAX_USER_DICT_ENTRIES = 500
+
+        private fun sanitizeField(value: String): String =
+            value.trim().replace(RECORD_SEP.toString(), "").replace(FIELD_SEP.toString(), "")
+
+        internal fun parseUserDictionary(raw: String): List<UserDictEntry> {
+            if (raw.isBlank()) return emptyList()
+            return raw.split(RECORD_SEP).mapNotNull { rec ->
+                val idx = rec.indexOf(FIELD_SEP)
+                if (idx <= 0 || idx >= rec.length - 1) return@mapNotNull null
+                val reading = rec.substring(0, idx)
+                val surface = rec.substring(idx + 1)
+                if (reading.isNotEmpty() && surface.isNotEmpty()) {
+                    UserDictEntry(reading = reading, surface = surface)
+                } else {
+                    null
+                }
+            }
+        }
+
+        internal fun encodeUserDictionary(entries: List<UserDictEntry>): String =
+            entries.joinToString(RECORD_SEP.toString()) { "${it.reading}$FIELD_SEP${it.surface}" }
     }
 }

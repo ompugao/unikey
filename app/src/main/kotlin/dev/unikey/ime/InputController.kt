@@ -127,6 +127,7 @@ data class ImeUiState(
     val displayedComposing: String = "",
     val candidates: List<Candidate> = emptyList(),
     val selectedCandidateIndex: Int = -1,
+    val isCandidateExpanded: Boolean = false,
     val isNeuralPending: Boolean = false,
     val isZenzaiLoaded: Boolean = false,
     val shiftState: ShiftState = ShiftState.OFF,
@@ -345,10 +346,38 @@ class InputController(
         clearUndo()
     }
 
+    fun toggleCandidateExpanded() {
+        _uiState.update { state ->
+            if (state.candidates.isEmpty()) {
+                state.copy(isCandidateExpanded = false)
+            } else {
+                state.copy(isCandidateExpanded = !state.isCandidateExpanded)
+            }
+        }
+    }
+
+    fun closeCandidateExpanded() {
+        _uiState.update { it.copy(isCandidateExpanded = false) }
+    }
+
     fun onCandidateSelected(index: Int) {
         val state = _uiState.value
         val candidate = state.candidates.getOrNull(index) ?: return
         val reading = state.composingReading
+        if (candidate.isPartial) {
+            val consumedLen = candidate.consumedReadingLength.coerceIn(1, reading.length - 1)
+            val consumedReading = reading.substring(0, consumedLen)
+            val remainingReading = reading.substring(consumedLen)
+            if (!state.fieldPolicy.shouldDisableLearning) {
+                pipeline.recordSelection(consumedReading, candidate.text)
+            }
+            conversionJob?.cancel()
+            pipeline.cancelActiveNeuralInference()
+            editor.commitText(candidate.text)
+            clearUndo()
+            updateComposingReading(remainingReading)
+            return
+        }
         if (!state.fieldPolicy.shouldDisableLearning) {
             pipeline.recordSelection(reading, candidate.text)
         }
@@ -364,7 +393,13 @@ class InputController(
                 return
             }
             val nextIdx = (state.selectedCandidateIndex + 1) % candidates.size
-            val preview = candidates[nextIdx].text
+            val cand = candidates[nextIdx]
+            val preview = if (cand.isPartial) {
+                val consumed = cand.consumedReadingLength.coerceIn(1, state.composingReading.length)
+                cand.text + state.composingReading.substring(consumed)
+            } else {
+                cand.text
+            }
             editor.setComposingText(preview)
             _uiState.update {
                 it.copy(
@@ -392,7 +427,7 @@ class InputController(
     fun onEnterTap() {
         val state = _uiState.value
         if (state.isComposing) {
-            commitCurrentComposing()
+            commitCurrentComposing(allowPartial = true)
             return
         }
         if (imeActionId != EditorInfo.IME_ACTION_NONE && !isMultiLine) {
@@ -481,6 +516,7 @@ class InputController(
                 composingReading = newReading,
                 displayedComposing = newReading,
                 selectedCandidateIndex = -1,
+                isCandidateExpanded = false,
             )
         }
 
@@ -498,8 +534,9 @@ class InputController(
                 if (_uiState.value.composingReading != newReading) return@collect
                 val currentSel = _uiState.value.selectedCandidateIndex
                 var display = _uiState.value.displayedComposing
-                if (liveEnabled && currentSel < 0 && result.candidates.isNotEmpty()) {
-                    display = result.candidates.first().text
+                val firstFull = result.candidates.firstOrNull { !it.isPartial }
+                if (liveEnabled && currentSel < 0 && firstFull != null) {
+                    display = firstFull.text
                     editor.setComposingText(display)
                 }
                 _uiState.update {
@@ -519,15 +556,29 @@ class InputController(
         return if (raw.length > composingLen) raw.dropLast(composingLen) else ""
     }
 
-    private fun commitCurrentComposing() {
+    private fun commitCurrentComposing(allowPartial: Boolean = false) {
         val state = _uiState.value
         if (!state.isComposing) return
+        if (allowPartial && state.selectedCandidateIndex in state.candidates.indices) {
+            val selected = state.candidates[state.selectedCandidateIndex]
+            if (selected.isPartial) {
+                onCandidateSelected(state.selectedCandidateIndex)
+                return
+            }
+        }
         val reading = state.composingReading
         val surface = when {
-            state.selectedCandidateIndex in state.candidates.indices ->
-                state.candidates[state.selectedCandidateIndex].text
-            state.settings.liveConversionEnabled && state.candidates.isNotEmpty() ->
-                state.candidates.first().text
+            state.selectedCandidateIndex in state.candidates.indices -> {
+                val selected = state.candidates[state.selectedCandidateIndex]
+                if (selected.isPartial) {
+                    val consumed = selected.consumedReadingLength.coerceIn(1, reading.length)
+                    selected.text + reading.substring(consumed)
+                } else {
+                    selected.text
+                }
+            }
+            state.settings.liveConversionEnabled && state.candidates.any { !it.isPartial } ->
+                state.candidates.first { !it.isPartial }.text
             else -> state.displayedComposing.ifEmpty { reading }
         }
         if (surface != reading && !state.fieldPolicy.shouldDisableLearning) {
@@ -546,6 +597,7 @@ class InputController(
                 displayedComposing = "",
                 candidates = emptyList(),
                 selectedCandidateIndex = -1,
+                isCandidateExpanded = false,
                 isNeuralPending = false,
             )
         }
@@ -564,6 +616,7 @@ class InputController(
                 displayedComposing = "",
                 candidates = emptyList(),
                 selectedCandidateIndex = -1,
+                isCandidateExpanded = false,
                 isNeuralPending = false,
             )
         }

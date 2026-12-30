@@ -317,7 +317,7 @@ Java_dev_unikey_zenz_ZenzNative_nativeGenerateCandidates(
 
     // Always decode rank-0; only branch alternative candidates whose first-token logit is within margin
     const float bestFirstLogit = topFirst.front().first;
-    constexpr float kBranchLogitMargin = 3.2f;
+    constexpr float kBranchLogitMargin = 4.2f;
 
     std::string packed;
     std::vector<std::string> emitted;

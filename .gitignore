@@ -12,3 +12,4 @@
 /.third_party
 /zenz/src/main/jniLibs
 /zenz/src/main/cpp/include
+/app/src/main/assets/dict/unikey_dict.ukd.z

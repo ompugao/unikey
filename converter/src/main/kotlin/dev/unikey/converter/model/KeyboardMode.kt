@@ -141,6 +141,7 @@ object InvariantQuickSymbols {
 
 enum class CandidateSource {
     ZENZAI,
+    USER_DICTIONARY,
     USER_HISTORY,
     DICTIONARY,
     LITERAL,
@@ -150,7 +151,11 @@ data class Candidate(
     val text: String,
     val reading: String,
     val source: CandidateSource,
-)
+    val consumedReadingLength: Int = reading.length,
+) {
+    val isPartial: Boolean
+        get() = consumedReadingLength in 1 until reading.length
+}
 
 data class ConversionResult(
     val reading: String,

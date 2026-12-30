@@ -17,11 +17,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -67,6 +71,8 @@ fun SettingsScreen(
 
     var sandboxText by remember { mutableStateOf("") }
     var profileDraft by remember(settings.userProfile) { mutableStateOf(settings.userProfile) }
+    var dictReadingDraft by remember { mutableStateOf("") }
+    var dictSurfaceDraft by remember { mutableStateOf("") }
 
     val ggufPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -310,6 +316,79 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+            }
+
+            // User Dictionary card
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("ユーザー辞書", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = dictReadingDraft,
+                            onValueChange = { dictReadingDraft = it.take(24) },
+                            placeholder = { Text("よみ") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = dictSurfaceDraft,
+                            onValueChange = { dictSurfaceDraft = it.take(48) },
+                            placeholder = { Text("単語") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = {
+                                val r = dictReadingDraft.trim()
+                                val s = dictSurfaceDraft.trim()
+                                if (r.isNotEmpty() && s.isNotEmpty()) {
+                                    scope.launch {
+                                        settingsRepository.addUserDictEntry(r, s)
+                                    }
+                                    dictReadingDraft = ""
+                                    dictSurfaceDraft = ""
+                                }
+                            },
+                            enabled = dictReadingDraft.isNotBlank() && dictSurfaceDraft.isNotBlank(),
+                        ) {
+                            Text("追加")
+                        }
+                    }
+
+                    if (settings.userDictionary.isNotEmpty()) {
+                        HorizontalDivider()
+                        settings.userDictionary.forEach { entry ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${entry.reading} → ${entry.surface}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = {
+                                        scope.launch { settingsRepository.removeUserDictEntry(entry) }
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = "削除",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

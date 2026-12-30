@@ -93,12 +93,14 @@ fun UnikeyKeyboardRoot(
                 mode = state.mode,
                 candidates = state.candidates,
                 selectedIndex = state.selectedCandidateIndex,
+                isExpanded = state.isCandidateExpanded,
                 inlineAutofillState = inlineAutofillState,
                 isPasswordField = state.fieldPolicy.isPasswordField,
                 isZenzaiLoaded = state.isZenzaiLoaded,
                 isNeuralPending = state.isNeuralPending,
                 palette = palette,
                 onCandidateClick = controller::onCandidateSelected,
+                onToggleExpand = controller::toggleCandidateExpanded,
                 onOpenSettings = onOpenSettings,
             )
 
@@ -110,77 +112,89 @@ fun UnikeyKeyboardRoot(
                     .background(accentColor),
             )
 
-            // 3. Invariant 10-slot Quick-Symbol Bar (36dp)
-            QuickSymbolBar(
-                mode = state.mode,
-                autoAsciiInAlpha = state.settings.autoAsciiQuickPunctuation,
-                flickThresholdDp = state.settings.flickThresholdDp,
-                hapticEnabled = state.settings.hapticFeedbackEnabled,
-                palette = palette,
-                onPreviewChange = { previewState = it },
-                onQuickSymbol = controller::onQuickSymbol,
-            )
-
-            // 4. Swappable 4-row Core (184dp) with Invariant Top-Right Delete Key (⌫)
-            when (state.mode) {
-                KeyboardMode.KANA -> Kana12KeyCore(
-                    canUndo = state.canUndo,
-                    isComposing = state.isComposing,
+            if (state.isCandidateExpanded && state.candidates.isNotEmpty()) {
+                // Expanded candidate browser occupying the exact same 220dp (36dp + 184dp) footprint
+                CandidateExpandedPanel(
+                    mode = state.mode,
+                    candidates = state.candidates,
+                    selectedIndex = state.selectedCandidateIndex,
+                    palette = palette,
+                    height = 220.dp,
+                    onCandidateClick = controller::onCandidateSelected,
+                )
+            } else {
+                // 3. Invariant 10-slot Quick-Symbol Bar (36dp)
+                QuickSymbolBar(
+                    mode = state.mode,
+                    autoAsciiInAlpha = state.settings.autoAsciiQuickPunctuation,
                     flickThresholdDp = state.settings.flickThresholdDp,
                     hapticEnabled = state.settings.hapticFeedbackEnabled,
                     palette = palette,
                     onPreviewChange = { previewState = it },
-                    onFlick = controller::onKanaFlick,
-                    onCycleModifier = controller::onCycleKanaModifier,
-                    onCycleScript = controller::onCycleScript,
-                    onUndo = controller::onUndoTap,
-                    onCursorStep = controller::onCursorMoveSteps,
-                    onPaste = onPaste,
-                    onFullWidthSpace = { controller.onDirectTextCommit("　") },
-                    onDeleteTap = controller::onBackspaceTap,
-                    onDeleteSwipeClear = controller::onBackspaceSwipeClear,
+                    onQuickSymbol = controller::onQuickSymbol,
                 )
 
-                KeyboardMode.ALPHA -> QwertyCore(
-                    shiftState = state.shiftState,
-                    hapticEnabled = state.settings.hapticFeedbackEnabled,
-                    palette = palette,
-                    onAlphaTap = controller::onAlphaKey,
-                    onDirectCommit = controller::onDirectTextCommit,
-                    onShiftTap = controller::onShiftTap,
-                    onDeleteTap = controller::onBackspaceTap,
-                    onDeleteSwipeClear = controller::onBackspaceSwipeClear,
-                )
+                // 4. Swappable 4-row Core (184dp) with Invariant Top-Right Delete Key (⌫)
+                when (state.mode) {
+                    KeyboardMode.KANA -> Kana12KeyCore(
+                        canUndo = state.canUndo,
+                        isComposing = state.isComposing,
+                        flickThresholdDp = state.settings.flickThresholdDp,
+                        hapticEnabled = state.settings.hapticFeedbackEnabled,
+                        palette = palette,
+                        onPreviewChange = { previewState = it },
+                        onFlick = controller::onKanaFlick,
+                        onCycleModifier = controller::onCycleKanaModifier,
+                        onCycleScript = controller::onCycleScript,
+                        onUndo = controller::onUndoTap,
+                        onCursorStep = controller::onCursorMoveSteps,
+                        onPaste = onPaste,
+                        onFullWidthSpace = { controller.onDirectTextCommit("　") },
+                        onDeleteTap = controller::onBackspaceTap,
+                        onDeleteSwipeClear = controller::onBackspaceSwipeClear,
+                    )
 
-                KeyboardMode.NUMBER -> NumPadCore(
-                    hapticEnabled = state.settings.hapticFeedbackEnabled,
-                    palette = palette,
-                    onDirectCommit = controller::onDirectTextCommit,
-                    onSymbolAction = controller::onSymbolAction,
-                    onDeleteTap = controller::onBackspaceTap,
-                    onDeleteSwipeClear = controller::onBackspaceSwipeClear,
-                )
+                    KeyboardMode.ALPHA -> QwertyCore(
+                        shiftState = state.shiftState,
+                        hapticEnabled = state.settings.hapticFeedbackEnabled,
+                        palette = palette,
+                        onAlphaTap = controller::onAlphaKey,
+                        onDirectCommit = controller::onDirectTextCommit,
+                        onShiftTap = controller::onShiftTap,
+                        onDeleteTap = controller::onBackspaceTap,
+                        onDeleteSwipeClear = controller::onBackspaceSwipeClear,
+                    )
 
-                KeyboardMode.SYMBOL -> SymbolGridCore(
-                    selectedCategory = state.symbolCategory,
-                    hapticEnabled = state.settings.hapticFeedbackEnabled,
-                    palette = palette,
-                    onSelectCategory = controller::selectSymbolCategory,
-                    onSymbolAction = controller::onSymbolAction,
-                    onDeleteTap = controller::onBackspaceTap,
-                    onDeleteSwipeClear = controller::onBackspaceSwipeClear,
-                )
+                    KeyboardMode.NUMBER -> NumPadCore(
+                        hapticEnabled = state.settings.hapticFeedbackEnabled,
+                        palette = palette,
+                        onDirectCommit = controller::onDirectTextCommit,
+                        onSymbolAction = controller::onSymbolAction,
+                        onDeleteTap = controller::onBackspaceTap,
+                        onDeleteSwipeClear = controller::onBackspaceSwipeClear,
+                    )
 
-                KeyboardMode.EMOJI -> EmojiGridCore(
-                    selectedCategory = state.emojiCategory,
-                    recentEmojis = state.recentEmojis,
-                    hapticEnabled = state.settings.hapticFeedbackEnabled,
-                    palette = palette,
-                    onSelectCategory = controller::selectEmojiCategory,
-                    onEmojiTap = controller::onEmojiTap,
-                    onDeleteTap = controller::onBackspaceTap,
-                    onDeleteSwipeClear = controller::onBackspaceSwipeClear,
-                )
+                    KeyboardMode.SYMBOL -> SymbolGridCore(
+                        selectedCategory = state.symbolCategory,
+                        hapticEnabled = state.settings.hapticFeedbackEnabled,
+                        palette = palette,
+                        onSelectCategory = controller::selectSymbolCategory,
+                        onSymbolAction = controller::onSymbolAction,
+                        onDeleteTap = controller::onBackspaceTap,
+                        onDeleteSwipeClear = controller::onBackspaceSwipeClear,
+                    )
+
+                    KeyboardMode.EMOJI -> EmojiGridCore(
+                        selectedCategory = state.emojiCategory,
+                        recentEmojis = state.recentEmojis,
+                        hapticEnabled = state.settings.hapticFeedbackEnabled,
+                        palette = palette,
+                        onSelectCategory = controller::selectEmojiCategory,
+                        onEmojiTap = controller::onEmojiTap,
+                        onDeleteTap = controller::onBackspaceTap,
+                        onDeleteSwipeClear = controller::onBackspaceSwipeClear,
+                    )
+                }
             }
 
             // 5. Invariant Bottom Dock (48dp) — Manual-only direct mode tabs + Space swipe + Enter
