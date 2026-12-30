@@ -17,7 +17,8 @@ data class UnikeySettings(
     val liveConversionEnabled: Boolean = false,
     val autoAsciiQuickPunctuation: Boolean = true,
     val hapticFeedbackEnabled: Boolean = true,
-    val hapticDurationMs: Int = 14,
+    val useSystemHaptics: Boolean = true,
+    val hapticDurationMs: Int = 20,
     val flickThresholdDp: Float = 24f,
     val userProfile: String = "",
     val customModelPath: String = "",
@@ -29,6 +30,7 @@ class SettingsRepository(private val context: Context) {
         val LIVE_CONVERSION = booleanPreferencesKey("live_conversion_enabled")
         val AUTO_ASCII_PUNCT = booleanPreferencesKey("auto_ascii_quick_punctuation")
         val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback_enabled")
+        val USE_SYSTEM_HAPTICS = booleanPreferencesKey("use_system_haptics")
         val HAPTIC_DURATION_MS = androidx.datastore.preferences.core.intPreferencesKey("haptic_duration_ms")
         val FLICK_THRESHOLD_DP = floatPreferencesKey("flick_threshold_dp")
         val USER_PROFILE = stringPreferencesKey("user_profile")
@@ -47,7 +49,8 @@ class SettingsRepository(private val context: Context) {
             liveConversionEnabled = prefs[Keys.LIVE_CONVERSION] ?: false,
             autoAsciiQuickPunctuation = prefs[Keys.AUTO_ASCII_PUNCT] ?: true,
             hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
-            hapticDurationMs = (prefs[Keys.HAPTIC_DURATION_MS] ?: 14).coerceIn(6, 35),
+            useSystemHaptics = prefs[Keys.USE_SYSTEM_HAPTICS] ?: true,
+            hapticDurationMs = (prefs[Keys.HAPTIC_DURATION_MS] ?: 20).coerceIn(6, 50),
             flickThresholdDp = prefs[Keys.FLICK_THRESHOLD_DP] ?: 24f,
             userProfile = prefs[Keys.USER_PROFILE] ?: "",
             customModelPath = prefs[Keys.CUSTOM_MODEL_PATH] ?: "",
@@ -67,8 +70,12 @@ class SettingsRepository(private val context: Context) {
         context.unikeyDataStore.edit { it[Keys.HAPTIC_FEEDBACK] = enabled }
     }
 
+    suspend fun setUseSystemHaptics(useSystem: Boolean) {
+        context.unikeyDataStore.edit { it[Keys.USE_SYSTEM_HAPTICS] = useSystem }
+    }
+
     suspend fun setHapticDurationMs(durationMs: Int) {
-        context.unikeyDataStore.edit { it[Keys.HAPTIC_DURATION_MS] = durationMs.coerceIn(6, 35) }
+        context.unikeyDataStore.edit { it[Keys.HAPTIC_DURATION_MS] = durationMs.coerceIn(6, 50) }
     }
 
     suspend fun setFlickThresholdDp(dp: Float) {

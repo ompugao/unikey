@@ -287,8 +287,12 @@ fun SettingsScreen(
 
                     val previewHaptics = dev.unikey.ui.keyboard.rememberKeyHaptics(
                         enabled = settings.hapticFeedbackEnabled,
+                        useSystemHaptics = settings.useSystemHaptics,
                         durationMs = settings.hapticDurationMs,
                     )
+                    val diagnostics = remember(context, settings.hapticFeedbackEnabled, settings.useSystemHaptics) {
+                        dev.unikey.ui.keyboard.readHapticDiagnostics(context)
+                    }
 
                     ToggleRow(
                         title = "打鍵バイブレーション",
@@ -296,26 +300,79 @@ fun SettingsScreen(
                         checked = settings.hapticFeedbackEnabled,
                         onCheckedChange = { enabled ->
                             scope.launch { settingsRepository.setHapticFeedbackEnabled(enabled) }
-                            if (enabled) previewHaptics.preview(settings.hapticDurationMs)
+                            if (enabled) previewHaptics.testSystemKeyboardTap()
                         },
                     )
 
                     if (settings.hapticFeedbackEnabled) {
-                        Column {
-                            Text(
-                                "バイブレーションの強さ（${settings.hapticDurationMs} ms）",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            Slider(
-                                value = settings.hapticDurationMs.toFloat(),
-                                onValueChange = { ms ->
-                                    scope.launch { settingsRepository.setHapticDurationMs(ms.toInt()) }
+                        ToggleRow(
+                            title = "システム標準のキーボード振動を使う（推奨）",
+                            subtitle = "Gboard 等と同じ Android 標準の KEYBOARD_TAP 触覚を使います。OFF にするとミリ秒指定で直接振動させます。",
+                            checked = settings.useSystemHaptics,
+                            onCheckedChange = { useSys ->
+                                scope.launch { settingsRepository.setUseSystemHaptics(useSys) }
+                                if (useSys) previewHaptics.testSystemKeyboardTap()
+                                else previewHaptics.testCustomPulse(settings.hapticDurationMs)
+                            },
+                        )
+
+                        if (!settings.useSystemHaptics) {
+                            Column {
+                                Text(
+                                    "カスタム振動時間（${settings.hapticDurationMs} ms）",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Slider(
+                                    value = settings.hapticDurationMs.toFloat(),
+                                    onValueChange = { ms ->
+                                        scope.launch { settingsRepository.setHapticDurationMs(ms.toInt()) }
+                                    },
+                                    onValueChangeFinished = {
+                                        previewHaptics.testCustomPulse(settings.hapticDurationMs)
+                                    },
+                                    valueRange = 6f..50f,
+                                )
+                            }
+                        }
+
+                        // Diagnostics & instant test buttons
+                        val diagText = buildString {
+                            append("端末診断: ")
+                            append(if (diagnostics.isPowerSaveMode) "バッテリーセーバー ON（OSが振動制限中）" else "省電力 OFF")
+                            append(" / システムタッチ振動 ")
+                            append(if (diagnostics.systemTouchHapticsEnabled) "ON" else "OFF")
+                        }
+                        Text(
+                            text = diagText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (diagnostics.isPowerSaveMode || !diagnostics.systemTouchHapticsEnabled) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { previewHaptics.testSystemKeyboardTap() },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("標準テスト")
+                            }
+                            OutlinedButton(
+                                onClick = { previewHaptics.testCustomPulse(35) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("直接テスト")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    context.startActivity(Intent(Settings.ACTION_SOUND_SETTINGS))
                                 },
-                                onValueChangeFinished = {
-                                    previewHaptics.preview(settings.hapticDurationMs)
-                                },
-                                valueRange = 6f..35f,
-                            )
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("端末設定")
+                            }
                         }
                     }
 

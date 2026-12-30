@@ -64,6 +64,7 @@ class UnikeyImeService : LifecycleInputMethodService() {
 
     override fun onCreateInputView(): View {
         val composeView = ComposeView(this).apply {
+            isHapticFeedbackEnabled = true
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 UnikeyKeyboardRoot(

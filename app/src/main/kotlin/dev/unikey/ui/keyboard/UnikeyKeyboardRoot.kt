@@ -51,6 +51,7 @@ fun UnikeyKeyboardRoot(
     val density = LocalDensity.current
     val keyHaptics = rememberKeyHaptics(
         enabled = state.settings.hapticFeedbackEnabled,
+        useSystemHaptics = state.settings.useSystemHaptics,
         durationMs = state.settings.hapticDurationMs,
     )
 
