@@ -113,7 +113,7 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Unikey", fontWeight = FontWeight.Bold) },
+                title = { Text(androidx.compose.ui.res.stringResource(dev.unikey.R.string.app_name), fontWeight = FontWeight.Bold) },
             )
         },
     ) { innerPadding ->
