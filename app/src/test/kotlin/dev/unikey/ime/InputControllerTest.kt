@@ -396,4 +396,56 @@ class InputControllerTest {
         controller.onAlphaKey("l")
         assertTrue(controller.uiState.value.alphaSuggestCandidates.isEmpty())
     }
+
+    @Test
+    fun alphaModeAutoLearnsEmailsAndSuggestsOnNextInput() = runTest {
+        val editor = FakeEditorBridge()
+        val dict = FastDictionaryConverter()
+        val noZenz = object : NeuralConverterBackend {
+            override val isLoaded: Boolean = false
+            override fun cancelPending() {}
+            override suspend fun generateCandidates(prompt: String, maxTokens: Int, maxCandidates: Int): List<String> =
+                emptyList()
+        }
+        val pipeline = HybridConversionPipeline(dict, noZenz, debounceMs = 0L)
+        val controller = InputController(scope = this, pipeline = pipeline, editor = editor)
+
+        val dotSpec = InvariantQuickSymbols.defaultSpecs[1] // . in ALPHA
+        val atSpec = InvariantQuickSymbols.defaultSpecs[8] // @
+
+        controller.selectMode(KeyboardMode.ALPHA)
+        for (ch in "alice") controller.onAlphaKey(ch.toString())
+        controller.onQuickSymbol(dotSpec, FlickDirection.CENTER)
+        for (ch in "smith") controller.onAlphaKey(ch.toString())
+        controller.onQuickSymbol(atSpec, FlickDirection.CENTER)
+        for (ch in "example") controller.onAlphaKey(ch.toString())
+        controller.onQuickSymbol(dotSpec, FlickDirection.CENTER)
+        for (ch in "com") controller.onAlphaKey(ch.toString())
+
+        assertEquals("alice.smith@example.com", editor.committed.toString())
+
+        // Finish input (e.g. moving focus from email box to next field) triggers automatic learning
+        controller.onFinishInput()
+        assertTrue(dict.snapshotLearnedEntries().any { it.surface == "alice.smith@example.com" })
+
+        // Pure numeric token must NOT be auto-learned
+        editor.committed.clear()
+        editor.cursor = 0
+        controller.onDirectTextCommit("1")
+        controller.onDirectTextCommit("2")
+        controller.onDirectTextCommit("3")
+        controller.onDirectTextCommit("4")
+        controller.onSpaceTap()
+        assertFalse(dict.snapshotLearnedEntries().any { it.surface == "1234" })
+
+        // Next time user types "al" in Alpha mode, email is suggested and replaces "al" on tap
+        editor.committed.clear()
+        editor.cursor = 0
+        controller.onAlphaKey("a")
+        controller.onAlphaKey("l")
+        assertEquals(listOf("alice.smith@example.com"), controller.uiState.value.alphaSuggestCandidates.map { it.text })
+
+        controller.onAlphaSuggestSelected(0)
+        assertEquals("alice.smith@example.com", editor.committed.toString())
+    }
 }

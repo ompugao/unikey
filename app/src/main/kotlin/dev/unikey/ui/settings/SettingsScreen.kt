@@ -472,7 +472,7 @@ fun SettingsScreen(
                     ) {
                         OutlinedTextField(
                             value = dictReadingDraft,
-                            onValueChange = { dictReadingDraft = it.take(24) },
+                            onValueChange = { dictReadingDraft = it.take(64) },
                             placeholder = { Text("よみ (例: mail)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
@@ -543,7 +543,7 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = editReadingDraft,
-                        onValueChange = { editReadingDraft = it.take(24) },
+                        onValueChange = { editReadingDraft = it.take(64) },
                         label = { Text("よみ") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),

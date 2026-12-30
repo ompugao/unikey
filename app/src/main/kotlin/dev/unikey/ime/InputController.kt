@@ -163,6 +163,7 @@ class InputController(
     private var conversionJob: Job? = null
     private var lastUndo: UndoRecord? = null
     private var lastCommittedSurface: String = ""
+    private var hasTypedAlphaSinceBoundary: Boolean = false
     private var imeActionId: Int = EditorInfo.IME_ACTION_NONE
     private var isMultiLine: Boolean = true
 
@@ -197,6 +198,7 @@ class InputController(
         clearComposingInternal(finishInEditor = false)
         lastUndo = null
         lastCommittedSurface = ""
+        hasTypedAlphaSinceBoundary = false
 
         val action = imeOptions and EditorInfo.IME_MASK_ACTION
         val noEnterAction = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
@@ -228,9 +230,11 @@ class InputController(
     }
 
     fun onFinishInput() {
+        learnTrailingAlphaTokenIfEligible()
         conversionJob?.cancel()
         pipeline.cancelActiveNeuralInference()
         lastCommittedSurface = ""
+        hasTypedAlphaSinceBoundary = false
         clearComposingInternal(finishInEditor = false)
         _uiState.update {
             it.copy(
@@ -249,6 +253,8 @@ class InputController(
         if (_uiState.value.isComposing) {
             commitCurrentComposing()
         }
+        learnTrailingAlphaTokenIfEligible()
+        hasTypedAlphaSinceBoundary = false
         _uiState.update {
             it.copy(
                 mode = target,
@@ -271,6 +277,7 @@ class InputController(
         if (_uiState.value.isComposing) {
             commitCurrentComposing()
         }
+        learnTrailingAlphaTokenIfEligible()
         editor.commitText(emoji)
         clearTransientSuggestions()
         clearUndo()
@@ -336,6 +343,7 @@ class InputController(
         }
         editor.commitText(output)
         lastCommittedSurface = ""
+        hasTypedAlphaSinceBoundary = true
         if (state.shiftState == ShiftState.SINGLE) {
             _uiState.update { it.copy(shiftState = ShiftState.OFF) }
         }
@@ -359,11 +367,22 @@ class InputController(
         if (_uiState.value.isComposing) {
             commitCurrentComposing()
         }
+        val continuesAlphaToken = _uiState.value.mode == KeyboardMode.ALPHA &&
+            text.isNotEmpty() &&
+            text.all { isAlphaTriggerChar(it) }
+        if (!continuesAlphaToken) {
+            learnTrailingAlphaTokenIfEligible()
+        }
         editor.commitText(text)
-        clearTransientSuggestions()
-        clearUndo()
-        if (_uiState.value.mode == KeyboardMode.ALPHA) {
+        if (continuesAlphaToken) {
+            lastCommittedSurface = ""
+            hasTypedAlphaSinceBoundary = true
+            _uiState.update { it.copy(nextWordCandidates = emptyList(), inspectedCandidate = null) }
+            clearUndo()
             refreshAlphaSuggestions()
+        } else {
+            clearTransientSuggestions()
+            clearUndo()
         }
     }
 
@@ -381,11 +400,23 @@ class InputController(
         if (_uiState.value.isComposing) {
             commitCurrentComposing()
         }
+        val continuesAlphaToken = _uiState.value.mode == KeyboardMode.ALPHA &&
+            action.cursorOffsetFromEnd == 0 &&
+            action.text.isNotEmpty() &&
+            action.text.all { isAlphaTriggerChar(it) }
+        if (!continuesAlphaToken) {
+            learnTrailingAlphaTokenIfEligible()
+        }
         editor.commitText(action.text, action.cursorOffsetFromEnd)
-        clearTransientSuggestions()
-        clearUndo()
-        if (_uiState.value.mode == KeyboardMode.ALPHA && action.cursorOffsetFromEnd == 0) {
+        if (continuesAlphaToken) {
+            lastCommittedSurface = ""
+            hasTypedAlphaSinceBoundary = true
+            _uiState.update { it.copy(nextWordCandidates = emptyList(), inspectedCandidate = null) }
+            clearUndo()
             refreshAlphaSuggestions()
+        } else {
+            clearTransientSuggestions()
+            clearUndo()
         }
     }
 
@@ -502,6 +533,7 @@ class InputController(
             pipeline.recordSelection(candidate.matchedReading, candidate.text)
         }
         lastCommittedSurface = candidate.text
+        hasTypedAlphaSinceBoundary = false
         val nextWords = if (state.settings.nextWordPredictionEnabled && !state.fieldPolicy.shouldBypassConversionAndContext) {
             pipeline.lookupNextWords(candidate.text)
         } else {
@@ -542,6 +574,7 @@ class InputController(
                 )
             }
         } else {
+            learnTrailingAlphaTokenIfEligible()
             editor.commitText(" ")
             clearTransientSuggestions()
             clearUndo()
@@ -566,6 +599,7 @@ class InputController(
             commitCurrentComposing(allowPartial = true)
             return
         }
+        learnTrailingAlphaTokenIfEligible()
         clearTransientSuggestions()
         if (imeActionId != EditorInfo.IME_ACTION_NONE && !isMultiLine) {
             if (editor.performEditorAction(imeActionId)) {
@@ -590,6 +624,7 @@ class InputController(
             editor.deleteOneGraphemeBeforeCursor()
             clearTransientSuggestions()
             if (state.mode == KeyboardMode.ALPHA) {
+                hasTypedAlphaSinceBoundary = true
                 refreshAlphaSuggestions()
             }
         }
@@ -652,14 +687,32 @@ class InputController(
             }
             return
         }
-        val before = editor.getTextBeforeCursor(24)
+        val before = editor.getTextBeforeCursor(MAX_ALPHA_TOKEN_LEN)
         val token = extractTrailingAlphaToken(before)
         val hits = if (token.isNotEmpty()) pipeline.lookupAlphaSuggestions(token) else emptyList()
         _uiState.update { it.copy(alphaSuggestCandidates = hits) }
     }
 
+    /**
+     * Automatically learns user-typed alpha words, email addresses, and URLs at word boundaries
+     * while skipping passwords, incognito fields, and pure numeric strings (OTP/card/phone numbers).
+     */
+    private fun learnTrailingAlphaTokenIfEligible() {
+        if (!hasTypedAlphaSinceBoundary) return
+        hasTypedAlphaSinceBoundary = false
+        val state = _uiState.value
+        if (state.mode != KeyboardMode.ALPHA || state.isComposing) return
+        if (state.fieldPolicy.shouldDisableLearning || state.fieldPolicy.shouldBypassConversionAndContext) return
+
+        val before = editor.getTextBeforeCursor(MAX_ALPHA_TOKEN_LEN)
+        val rawToken = extractTrailingAlphaToken(before)
+        val cleaned = normalizeLearnableAlphaToken(rawToken) ?: return
+        pipeline.recordSelection(cleaned.lowercase(), cleaned)
+    }
+
     private fun clearTransientSuggestions() {
         lastCommittedSurface = ""
+        hasTypedAlphaSinceBoundary = false
         _uiState.update {
             if (it.nextWordCandidates.isEmpty() && it.alphaSuggestCandidates.isEmpty() && it.inspectedCandidate == null) {
                 it
@@ -835,6 +888,8 @@ class InputController(
     }
 
     companion object {
+        private const val MAX_ALPHA_TOKEN_LEN = 64
+
         internal fun extractTrailingAlphaToken(before: String): String {
             if (before.isEmpty()) return ""
             var start = before.length
@@ -842,11 +897,20 @@ class InputController(
                 start--
             }
             val token = before.substring(start)
-            return if (token.length in 1..20) token else ""
+            return if (token.length in 1..MAX_ALPHA_TOKEN_LEN) token else ""
+        }
+
+        internal fun normalizeLearnableAlphaToken(raw: String): String? {
+            val trimmed = raw.trimEnd('.', '-', ':', '/')
+            if (trimmed.length !in 3..MAX_ALPHA_TOKEN_LEN) return null
+            // Must contain at least one Latin letter so OTPs, card numbers, and phone numbers are never learned
+            if (!trimmed.any { it in 'a'..'z' || it in 'A'..'Z' }) return null
+            return trimmed
         }
 
         private fun isAlphaTriggerChar(ch: Char): Boolean =
-            ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '_' || ch == '-' || ch == '@' || ch == '.'
+            ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' ||
+                ch == '_' || ch == '-' || ch == '@' || ch == '.' || ch == '+' || ch == '%' || ch == ':' || ch == '/'
 
         internal fun computeWordDeleteLength(before: String): Int {
             if (before.isEmpty()) return 0
