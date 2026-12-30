@@ -285,12 +285,39 @@ fun SettingsScreen(
                         onCheckedChange = { scope.launch { settingsRepository.setLiveConversionEnabled(it) } },
                     )
 
+                    val previewHaptics = dev.unikey.ui.keyboard.rememberKeyHaptics(
+                        enabled = settings.hapticFeedbackEnabled,
+                        durationMs = settings.hapticDurationMs,
+                    )
+
                     ToggleRow(
                         title = "打鍵バイブレーション",
                         subtitle = "キー押下・カーソル移動・スワイプ削除時の振動フィードバック",
                         checked = settings.hapticFeedbackEnabled,
-                        onCheckedChange = { scope.launch { settingsRepository.setHapticFeedbackEnabled(it) } },
+                        onCheckedChange = { enabled ->
+                            scope.launch { settingsRepository.setHapticFeedbackEnabled(enabled) }
+                            if (enabled) previewHaptics.preview(settings.hapticDurationMs)
+                        },
                     )
+
+                    if (settings.hapticFeedbackEnabled) {
+                        Column {
+                            Text(
+                                "バイブレーションの強さ（${settings.hapticDurationMs} ms）",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Slider(
+                                value = settings.hapticDurationMs.toFloat(),
+                                onValueChange = { ms ->
+                                    scope.launch { settingsRepository.setHapticDurationMs(ms.toInt()) }
+                                },
+                                onValueChangeFinished = {
+                                    previewHaptics.preview(settings.hapticDurationMs)
+                                },
+                                valueRange = 6f..35f,
+                            )
+                        }
+                    }
 
                     Column {
                         Text(

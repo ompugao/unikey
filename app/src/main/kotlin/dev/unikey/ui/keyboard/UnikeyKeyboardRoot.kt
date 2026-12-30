@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +49,10 @@ fun UnikeyKeyboardRoot(
     val state by controller.uiState.collectAsState()
     val palette = rememberKeyboardPalette()
     val density = LocalDensity.current
+    val keyHaptics = rememberKeyHaptics(
+        enabled = state.settings.hapticFeedbackEnabled,
+        durationMs = state.settings.hapticDurationMs,
+    )
 
     val accentColor by animateColorAsState(
         targetValue = state.mode.accentColor(palette.isDark),
@@ -69,17 +74,18 @@ fun UnikeyKeyboardRoot(
     var rootOriginY by remember { mutableStateOf(0f) }
     var rootWidthPx by remember { mutableStateOf(0) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(palette.background)
-            .onGloballyPositioned { coords ->
-                val pos = coords.positionInRoot()
-                rootOriginX = pos.x
-                rootOriginY = pos.y
-                rootWidthPx = coords.size.width
-            },
-    ) {
+    CompositionLocalProvider(LocalKeyHaptics provides keyHaptics) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.background)
+                .onGloballyPositioned { coords ->
+                    val pos = coords.positionInRoot()
+                    rootOriginX = pos.x
+                    rootOriginY = pos.y
+                    rootWidthPx = coords.size.width
+                },
+        ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             // 1. Fixed Candidate Bar + Left Mode Badge (40dp)
             CandidateBar(
@@ -221,5 +227,6 @@ fun UnikeyKeyboardRoot(
                 )
             }
         }
+    }
     }
 }

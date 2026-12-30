@@ -565,7 +565,7 @@ fun EmojiGridCore(
     val accent = KeyboardMode.EMOJI.accentColor(palette.isDark)
     val accentBg = KeyboardMode.EMOJI.accentContainerColor(palette.isDark)
     val emojis = EmojiCatalog.emojisFor(selectedCategory, recentEmojis)
-    val haptic = LocalHapticFeedback.current
+    val haptics = LocalKeyHaptics.current
 
     Column(
         modifier = Modifier
@@ -615,7 +615,7 @@ fun EmojiGridCore(
                         .clip(RoundedCornerShape(8.dp))
                         .clickable {
                             if (hapticEnabled) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.keyTap()
                             }
                             onEmojiTap(emoji)
                         },

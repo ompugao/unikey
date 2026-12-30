@@ -174,7 +174,7 @@ private fun SpaceSwipeKey(
     onSwipeCursorSteps: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val haptic = LocalHapticFeedback.current
+    val haptics by rememberUpdatedState(LocalKeyHaptics.current)
     val density = LocalDensity.current
     val stepPx = with(density) { 18.dp.toPx() }
     val dragStartPx = with(density) { 14.dp.toPx() }
@@ -223,7 +223,7 @@ private fun SpaceSwipeKey(
                                 lastStepAnchorX += steps * stepPx
                                 currentOnSwipe(steps)
                                 if (currentHaptic) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.cursorTick()
                                 }
                             }
                         }
@@ -239,7 +239,7 @@ private fun SpaceSwipeKey(
                     isSwipingCursor = false
                     if (!movedCursor) {
                         if (currentHaptic) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.keyTap()
                         }
                         currentOnTap()
                     }

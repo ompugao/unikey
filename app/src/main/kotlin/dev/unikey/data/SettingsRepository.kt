@@ -17,6 +17,7 @@ data class UnikeySettings(
     val liveConversionEnabled: Boolean = false,
     val autoAsciiQuickPunctuation: Boolean = true,
     val hapticFeedbackEnabled: Boolean = true,
+    val hapticDurationMs: Int = 14,
     val flickThresholdDp: Float = 24f,
     val userProfile: String = "",
     val customModelPath: String = "",
@@ -28,6 +29,7 @@ class SettingsRepository(private val context: Context) {
         val LIVE_CONVERSION = booleanPreferencesKey("live_conversion_enabled")
         val AUTO_ASCII_PUNCT = booleanPreferencesKey("auto_ascii_quick_punctuation")
         val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback_enabled")
+        val HAPTIC_DURATION_MS = androidx.datastore.preferences.core.intPreferencesKey("haptic_duration_ms")
         val FLICK_THRESHOLD_DP = floatPreferencesKey("flick_threshold_dp")
         val USER_PROFILE = stringPreferencesKey("user_profile")
         val CUSTOM_MODEL_PATH = stringPreferencesKey("custom_model_path")
@@ -45,6 +47,7 @@ class SettingsRepository(private val context: Context) {
             liveConversionEnabled = prefs[Keys.LIVE_CONVERSION] ?: false,
             autoAsciiQuickPunctuation = prefs[Keys.AUTO_ASCII_PUNCT] ?: true,
             hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
+            hapticDurationMs = (prefs[Keys.HAPTIC_DURATION_MS] ?: 14).coerceIn(6, 35),
             flickThresholdDp = prefs[Keys.FLICK_THRESHOLD_DP] ?: 24f,
             userProfile = prefs[Keys.USER_PROFILE] ?: "",
             customModelPath = prefs[Keys.CUSTOM_MODEL_PATH] ?: "",
@@ -62,6 +65,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setHapticFeedbackEnabled(enabled: Boolean) {
         context.unikeyDataStore.edit { it[Keys.HAPTIC_FEEDBACK] = enabled }
+    }
+
+    suspend fun setHapticDurationMs(durationMs: Int) {
+        context.unikeyDataStore.edit { it[Keys.HAPTIC_DURATION_MS] = durationMs.coerceIn(6, 35) }
     }
 
     suspend fun setFlickThresholdDp(dp: Float) {

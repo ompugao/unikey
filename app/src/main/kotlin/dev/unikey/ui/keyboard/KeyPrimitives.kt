@@ -70,7 +70,7 @@ fun SimpleKey(
     hapticEnabled: Boolean = true,
     onTap: () -> Unit,
 ) {
-    val haptic = LocalHapticFeedback.current
+    val haptics by rememberUpdatedState(LocalKeyHaptics.current)
     val currentOnTap by rememberUpdatedState(onTap)
     val currentHaptic by rememberUpdatedState(hapticEnabled)
     var isPressed by remember { mutableStateOf(false) }
@@ -94,7 +94,7 @@ fun SimpleKey(
                     down.consume()
                     isPressed = true
                     if (currentHaptic) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.keyTap()
                     }
                     var releasedInside = false
                     while (true) {
@@ -154,7 +154,7 @@ fun KanaFlickKeyView(
     onCommit: (FlickDirection) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val haptic = LocalHapticFeedback.current
+    val haptics by rememberUpdatedState(LocalKeyHaptics.current)
     val density = LocalDensity.current
     val thresholdPx = with(density) { flickThresholdDp.dp.toPx() }
     val currentOnCommit by rememberUpdatedState(onCommit)
@@ -186,7 +186,7 @@ fun KanaFlickKeyView(
                     isPressed = true
                     activeDirection = FlickDirection.CENTER
                     if (currentHaptic) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.keyTap()
                     }
                     currentOnPreview(
                         FlickPreviewState(
@@ -271,7 +271,7 @@ fun QuickSymbolKeyView(
     onCommit: (FlickDirection) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val haptic = LocalHapticFeedback.current
+    val haptics by rememberUpdatedState(LocalKeyHaptics.current)
     val density = LocalDensity.current
     val thresholdPx = with(density) { (flickThresholdDp * 0.85f).dp.toPx() }
     val currentOnCommit by rememberUpdatedState(onCommit)
@@ -303,7 +303,7 @@ fun QuickSymbolKeyView(
                     val startPos = down.position
                     isPressed = true
                     if (currentHaptic) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.keyTap()
                     }
                     var dir = FlickDirection.CENTER
                     fun previewFor(d: FlickDirection): String =
@@ -342,7 +342,7 @@ fun QuickSymbolKeyView(
 }
 
 /**
- * Invariant Top-Right Delete key (⌫) shared at the exact same coordinates across all 4 modes.
+ * Invariant Top-Right Delete key (⌫) shared at the exact same coordinates across all 5 modes.
  * - Tap: delete 1 char
  * - Long press: accelerated continuous deletion
  * - Left swipe: clear composing buffer / delete previous word
@@ -356,7 +356,7 @@ fun InvariantDeleteKey(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
+    val haptics by rememberUpdatedState(LocalKeyHaptics.current)
     val density = LocalDensity.current
     val swipeClearPx = with(density) { 44.dp.toPx() }
 
@@ -396,7 +396,7 @@ fun InvariantDeleteKey(
                             repeated = true
                             currentOnTap()
                             if (currentHaptic) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.cursorTick()
                             }
                             delay(55L)
                         }
@@ -413,7 +413,7 @@ fun InvariantDeleteKey(
                                     isSwipeClearArmed = true
                                     repeatJob.cancel()
                                     if (currentHaptic) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        haptics.swipeClearArmed()
                                     }
                                 }
                             } else if (swipedClear && dx >= -swipeClearPx * 0.6f) {
@@ -439,7 +439,7 @@ fun InvariantDeleteKey(
                         shouldClear -> currentOnSwipeClear()
                         !repeated -> {
                             if (currentHaptic) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.keyTap()
                             }
                             currentOnTap()
                         }

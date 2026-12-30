@@ -4,6 +4,7 @@
     <!-- Used exclusively by SettingsScreen to download Zenzai GGUF models from Hugging Face.
          The IME service itself operates 100% offline. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:allowBackup="true"
