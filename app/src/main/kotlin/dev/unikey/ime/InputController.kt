@@ -4,6 +4,7 @@ import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import dev.unikey.converter.HybridConversionPipeline
+import dev.unikey.converter.input.GraphemeCluster
 import dev.unikey.converter.input.KanaFlickComposer
 import dev.unikey.converter.input.KanaFlickKey
 import dev.unikey.converter.model.Candidate
@@ -30,6 +31,7 @@ interface EditorBridge {
     fun finishComposingText()
     fun commitText(text: String, cursorOffsetFromEnd: Int = 0)
     fun deleteBeforeCursor(length: Int)
+    fun deleteOneGraphemeBeforeCursor()
     fun sendKeyEvent(keyCode: Int)
     fun performEditorAction(actionId: Int): Boolean
 }
@@ -76,6 +78,24 @@ class AndroidEditorBridge(
             conn.commitText("", 1)
         } else {
             conn.deleteSurroundingText(length, 0)
+        }
+    }
+
+    override fun deleteOneGraphemeBeforeCursor() {
+        val conn = ic ?: return
+        val selected = conn.getSelectedText(0)
+        if (!selected.isNullOrEmpty()) {
+            conn.commitText("", 1)
+            return
+        }
+        val before = conn.getTextBeforeCursor(32, 0)
+        if (before.isNullOrEmpty()) {
+            sendKeyEvent(KeyEvent.KEYCODE_DEL)
+            return
+        }
+        val codeUnitLen = GraphemeCluster.lastCodeUnitLength(before)
+        if (codeUnitLen > 0) {
+            conn.deleteSurroundingText(codeUnitLen, 0)
         }
     }
 
@@ -370,7 +390,7 @@ class InputController(
     fun onBackspaceTap() {
         val state = _uiState.value
         if (state.isComposing) {
-            val next = state.composingReading.dropLast(1)
+            val next = GraphemeCluster.dropLastGrapheme(state.composingReading)
             if (next.isEmpty()) {
                 clearComposingInternal(finishInEditor = false)
                 editor.setComposingText("")
@@ -378,7 +398,7 @@ class InputController(
                 updateComposingReading(next)
             }
         } else {
-            editor.deleteBeforeCursor(1)
+            editor.deleteOneGraphemeBeforeCursor()
         }
     }
 

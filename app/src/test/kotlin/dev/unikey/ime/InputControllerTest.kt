@@ -58,6 +58,14 @@ class InputControllerTest {
             cursor -= count
         }
 
+        override fun deleteOneGraphemeBeforeCursor() {
+            val before = committed.substring(0, cursor)
+            val count = dev.unikey.converter.input.GraphemeCluster.lastCodeUnitLength(before)
+            if (count > 0) {
+                deleteBeforeCursor(count)
+            }
+        }
+
         override fun sendKeyEvent(keyCode: Int) {
             sentKeyEvents.add(keyCode)
             when (keyCode) {
@@ -173,7 +181,7 @@ class InputControllerTest {
     }
 
     @Test
-    fun emojiModeCommitsAndTracksRecentsWithoutAutoSwitching() = runTest {
+    fun emojiModeCommitsTracksRecentsAndDeletesCleanlyWithBackspace() = runTest {
         val editor = FakeEditorBridge()
         val controller = createController(this, editor)
 
@@ -184,8 +192,17 @@ class InputControllerTest {
         assertEquals(EmojiCategory.SMILEYS, controller.uiState.value.emojiCategory)
 
         controller.onEmojiTap("🥳")
-        assertEquals("🥳", editor.committed.toString())
+        controller.onEmojiTap("❤️‍🔥")
+        controller.onEmojiTap("🧑‍💻")
+        assertEquals("🥳❤️‍🔥🧑‍💻", editor.committed.toString())
         assertEquals(KeyboardMode.EMOJI, controller.uiState.value.mode)
-        assertEquals("🥳", controller.uiState.value.recentEmojis.first())
+        assertEquals("🧑‍💻", controller.uiState.value.recentEmojis.first())
+
+        controller.onBackspaceTap()
+        assertEquals("🥳❤️‍🔥", editor.committed.toString())
+        controller.onBackspaceTap()
+        assertEquals("🥳", editor.committed.toString())
+        controller.onBackspaceTap()
+        assertEquals("", editor.committed.toString())
     }
 }
