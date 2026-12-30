@@ -13,8 +13,8 @@ android {
         applicationId = "dev.unikey"
         minSdk = 28
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.5.2"
+        versionCode = 15
+        versionName = "0.5.3"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
