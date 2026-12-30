@@ -49,11 +49,7 @@ fun UnikeyKeyboardRoot(
     val state by controller.uiState.collectAsState()
     val palette = rememberKeyboardPalette()
     val density = LocalDensity.current
-    val keyHaptics = rememberKeyHaptics(
-        enabled = state.settings.hapticFeedbackEnabled,
-        useSystemHaptics = state.settings.useSystemHaptics,
-        durationMs = state.settings.hapticDurationMs,
-    )
+    val keyHaptics = rememberKeyHaptics(level = state.settings.hapticLevel)
 
     val accentColor by animateColorAsState(
         targetValue = state.mode.accentColor(palette.isDark),

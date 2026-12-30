@@ -19,8 +19,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -43,10 +44,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.unikey.data.HapticLevel
 import dev.unikey.data.ModelInstallState
 import dev.unikey.data.ModelManager
 import dev.unikey.data.SettingsRepository
 import dev.unikey.data.UnikeySettings
+import dev.unikey.ui.keyboard.rememberKeyHaptics
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -60,6 +63,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val settings by settingsRepository.settingsFlow.collectAsState(initial = UnikeySettings())
     val modelState by modelManager.state.collectAsState()
+    val previewHaptics = rememberKeyHaptics(level = settings.hapticLevel)
 
     var sandboxText by remember { mutableStateOf("") }
     var profileDraft by remember(settings.userProfile) { mutableStateOf(settings.userProfile) }
@@ -69,8 +73,7 @@ fun SettingsScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val result = modelManager.importLocalModel(uri)
-                result.onSuccess { file ->
+                modelManager.importLocalModel(uri).onSuccess { file ->
                     settingsRepository.setCustomModelPath(file.absolutePath)
                 }
             }
@@ -80,7 +83,7 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Unikey 設定", fontWeight = FontWeight.Bold) },
+                title = { Text("Unikey", fontWeight = FontWeight.Bold) },
             )
         },
     ) { innerPadding ->
@@ -89,82 +92,61 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 1. Setup & Enable Card
-            Card(
+            // Setup buttons
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("1. キーボードの有効化", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        "Android 設定で Unikey を有効にし、入力方法として選択してください。",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("設定を開く")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                                imm.showInputMethodPicker()
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("IME を切替")
-                        }
-                    }
+                Button(
+                    onClick = { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("IME を有効化")
+                }
+                OutlinedButton(
+                    onClick = {
+                        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                        imm.showInputMethodPicker()
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("IME を切替")
                 }
             }
 
-            // 2. Interactive Try-Out Sandbox
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("2. 試し打ちエリア", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    OutlinedTextField(
-                        value = sandboxText,
-                        onValueChange = { sandboxText = it },
-                        label = { Text("ここで Unikey の入力・切替を試せます") },
-                        placeholder = { Text("例：きょうはいいてんきですね / 空白スワイプ / 「」ペア入力") },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(136.dp),
-                    )
-                    if (sandboxText.isNotEmpty()) {
-                        TextButton(
-                            onClick = { sandboxText = "" },
-                            modifier = Modifier.align(Alignment.End),
-                        ) {
-                            Text("クリア")
+            // Try-out input field
+            OutlinedTextField(
+                value = sandboxText,
+                onValueChange = { sandboxText = it },
+                placeholder = { Text("試し打ちエリア") },
+                trailingIcon = if (sandboxText.isNotEmpty()) {
+                    {
+                        TextButton(onClick = { sandboxText = "" }) {
+                            Text("消去")
                         }
                     }
-                }
-            }
+                } else {
+                    null
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp),
+            )
 
-            // 3. Zenzai Neural Model Management Card
+            // Zenzai Model card
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "3. Zenzai ニューラルかな漢字変換モデル",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        "azooKey/Zenzai のオンデバイス変換モデル（${ModelManager.DEFAULT_MODEL_NAME}）を導入すると、端末内完結・オフラインで高精度な文脈変換が使えます。",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Zenzai 変換モデル", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
 
                     when (val st = modelState) {
                         is ModelInstallState.NotInstalled -> {
-                            Text("状態: 未インストール（現在は内蔵軽量辞書で動作）", style = MaterialTheme.typography.bodyMedium)
+                            Text("未導入（辞書モード）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = {
@@ -176,31 +158,27 @@ fun SettingsScreen(
                                     },
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("モデルを取得")
+                                    Text("取得 (58MB)")
                                 }
                                 OutlinedButton(
                                     onClick = { ggufPicker.launch(arrayOf("*/*")) },
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text(".gguf を選択")
+                                    Text("ファイル選択")
                                 }
                             }
                         }
 
                         is ModelInstallState.Downloading -> {
                             val mbRead = st.bytesRead / (1024f * 1024f)
-                            val mbTotal = if (st.totalBytes > 0) st.totalBytes / (1024f * 1024f) else -1f
-                            val label = if (mbTotal > 0f) {
-                                String.format(Locale.US, "取得中: %.1f / %.1f MB (%.0f%%)", mbRead, mbTotal, st.progress * 100f)
+                            val label = if (st.totalBytes > 0) {
+                                String.format(Locale.US, "取得中 %.1f MB (%.0f%%)", mbRead, st.progress * 100f)
                             } else {
-                                String.format(Locale.US, "読み込み中: %.1f MB", mbRead)
+                                String.format(Locale.US, "読み込み中 %.1f MB", mbRead)
                             }
-                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                            Text(label, style = MaterialTheme.typography.bodySmall)
                             if (st.totalBytes > 0) {
-                                LinearProgressIndicator(
-                                    progress = { st.progress },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                LinearProgressIndicator(progress = { st.progress }, modifier = Modifier.fillMaxWidth())
                             } else {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
@@ -209,17 +187,16 @@ fun SettingsScreen(
                         is ModelInstallState.Installed -> {
                             val sizeMb = st.sizeBytes / (1024f * 1024f)
                             Text(
-                                String.format(Locale.US, "状態: インストール済み (%s / %.1f MB)", st.file.name, sizeMb),
-                                style = MaterialTheme.typography.bodyMedium,
+                                String.format(Locale.US, "導入済み (%.0f MB)", sizeMb),
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { ggufPicker.launch(arrayOf("*/*")) },
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("別モデルへ変更")
+                                    Text("変更")
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -230,157 +207,92 @@ fun SettingsScreen(
                                     },
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("モデルを削除")
+                                    Text("削除")
                                 }
                             }
                         }
 
                         is ModelInstallState.Error -> {
-                            Text(
-                                "エラー: ${st.message}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = {
-                                        scope.launch {
-                                            modelManager.downloadDefaultModel().onSuccess { file ->
-                                                settingsRepository.setCustomModelPath(file.absolutePath)
-                                            }
+                            Text(st.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        modelManager.downloadDefaultModel().onSuccess { file ->
+                                            settingsRepository.setCustomModelPath(file.absolutePath)
                                         }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text("再試行")
-                                }
-                                OutlinedButton(
-                                    onClick = { ggufPicker.launch(arrayOf("*/*")) },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(".gguf を選択")
-                                }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("再試行")
                             }
                         }
                     }
                 }
             }
 
-            // 4. Input & UX Preferences Card
+            // Input Preferences card
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("4. 入力カスタマイズ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("入力設定", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
 
-                    ToggleRow(
-                        title = "英字モード時に 、。？！ を半角 , . ? ! へ自動切替",
-                        subtitle = "上部クイック記号バーの座標は完全固定のまま、英字モード時のみ半角句読点になります。",
+                    // 4-level Haptic selector (Off / Light / Medium / Strong) with instant preview
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("バイブレーション", style = MaterialTheme.typography.bodyMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            HapticLevel.entries.forEach { level ->
+                                FilterChip(
+                                    selected = settings.hapticLevel == level,
+                                    onClick = {
+                                        scope.launch { settingsRepository.setHapticLevel(level) }
+                                        previewHaptics.preview(level)
+                                    },
+                                    label = {
+                                        Text(
+                                            text = level.label,
+                                            modifier = Modifier.padding(horizontal = 2.dp),
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    SimpleToggleRow(
+                        title = "英字モードで句読点を半角化",
                         checked = settings.autoAsciiQuickPunctuation,
                         onCheckedChange = { scope.launch { settingsRepository.setAutoAsciiQuickPunctuation(it) } },
                     )
 
-                    ToggleRow(
-                        title = "ライブ変換（azooKey 風）",
-                        subtitle = "ON にすると、入力中に自動で第1候補（Zenzai変換結果）を未確定文字列に反映します。",
+                    SimpleToggleRow(
+                        title = "ライブ変換",
                         checked = settings.liveConversionEnabled,
                         onCheckedChange = { scope.launch { settingsRepository.setLiveConversionEnabled(it) } },
                     )
 
-                    val previewHaptics = dev.unikey.ui.keyboard.rememberKeyHaptics(
-                        enabled = settings.hapticFeedbackEnabled,
-                        useSystemHaptics = settings.useSystemHaptics,
-                        durationMs = settings.hapticDurationMs,
-                    )
-                    val diagnostics = remember(context, settings.hapticFeedbackEnabled, settings.useSystemHaptics) {
-                        dev.unikey.ui.keyboard.readHapticDiagnostics(context)
-                    }
-
-                    ToggleRow(
-                        title = "打鍵バイブレーション",
-                        subtitle = "キー押下・カーソル移動・スワイプ削除時の振動フィードバック",
-                        checked = settings.hapticFeedbackEnabled,
-                        onCheckedChange = { enabled ->
-                            scope.launch { settingsRepository.setHapticFeedbackEnabled(enabled) }
-                            if (enabled) previewHaptics.testSystemKeyboardTap()
-                        },
-                    )
-
-                    if (settings.hapticFeedbackEnabled) {
-                        ToggleRow(
-                            title = "システム標準のキーボード振動を使う（推奨）",
-                            subtitle = "Gboard 等と同じ Android 標準の KEYBOARD_TAP 触覚を使います。OFF にするとミリ秒指定で直接振動させます。",
-                            checked = settings.useSystemHaptics,
-                            onCheckedChange = { useSys ->
-                                scope.launch { settingsRepository.setUseSystemHaptics(useSys) }
-                                if (useSys) previewHaptics.testSystemKeyboardTap()
-                                else previewHaptics.testCustomPulse(settings.hapticDurationMs)
-                            },
-                        )
-
-                        if (!settings.useSystemHaptics) {
-                            Column {
-                                Text(
-                                    "カスタム振動時間（${settings.hapticDurationMs} ms）",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                                Slider(
-                                    value = settings.hapticDurationMs.toFloat(),
-                                    onValueChange = { ms ->
-                                        scope.launch { settingsRepository.setHapticDurationMs(ms.toInt()) }
-                                    },
-                                    onValueChangeFinished = {
-                                        previewHaptics.testCustomPulse(settings.hapticDurationMs)
-                                    },
-                                    valueRange = 6f..50f,
-                                )
-                            }
-                        }
-
-                        // Diagnostics & instant test buttons
-                        val diagText = buildString {
-                            append("端末診断: ")
-                            append(if (diagnostics.isPowerSaveMode) "バッテリーセーバー ON（OSが振動制限中）" else "省電力 OFF")
-                            append(" / システムタッチ振動 ")
-                            append(if (diagnostics.systemTouchHapticsEnabled) "ON" else "OFF")
-                        }
-                        Text(
-                            text = diagText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (diagnostics.isPowerSaveMode || !diagnostics.systemTouchHapticsEnabled) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { previewHaptics.testSystemKeyboardTap() },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("標準テスト")
-                            }
-                            OutlinedButton(
-                                onClick = { previewHaptics.testCustomPulse(35) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("直接テスト")
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    context.startActivity(Intent(Settings.ACTION_SOUND_SETTINGS))
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("端末設定")
-                            }
-                        }
-                    }
+                    HorizontalDivider()
 
                     Column {
-                        Text(
-                            "フリック感度（閾値: ${settings.flickThresholdDp.toInt()} dp）",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("フリック感度", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "${settings.flickThresholdDp.toInt()} dp",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Slider(
                             value = settings.flickThresholdDp,
                             onValueChange = { dp -> scope.launch { settingsRepository.setFlickThresholdDp(dp) } },
@@ -394,23 +306,21 @@ fun SettingsScreen(
                             profileDraft = it.take(40)
                             scope.launch { settingsRepository.setUserProfile(profileDraft) }
                         },
-                        label = { Text("Zenzai プロフィール（任意・最大40文字）") },
-                        placeholder = { Text("例：ソフトウェアエンジニア / Android開発者") },
+                        placeholder = { Text("Zenzai プロフィール（任意）") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }
 
 @Composable
-private fun ToggleRow(
+private fun SimpleToggleRow(
     title: String,
-    subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -418,11 +328,8 @@ private fun ToggleRow(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(modifier = Modifier.width(12.dp))
+        Text(title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Spacer(modifier = Modifier.width(8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

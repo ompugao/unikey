@@ -2,12 +2,10 @@ package dev.unikey.ui.keyboard
 
 import android.content.Context
 import android.os.Build
-import android.os.PowerManager
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.runtime.Composable
@@ -16,58 +14,54 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-
-@Immutable
-data class HapticDiagnostics(
-    val hasVibrator: Boolean,
-    val isPowerSaveMode: Boolean,
-    val systemTouchHapticsEnabled: Boolean,
-)
+import dev.unikey.data.HapticLevel
 
 /**
- * Android IME haptic feedback controller.
- * - System mode (default, same channel as Gboard on Android 14/15/16):
- *   Uses View.performHapticFeedback(KEYBOARD_TAP / CLOCK_TICK / LONG_PRESS), which routes
- *   directly through Android's keyboard vibration channel and works reliably inside InputMethodService.
- * - Custom mode:
- *   Drives Vibrator/VibratorManager with user-chosen millisecond duration and amplitude.
+ * Simple 4-level haptic controller:
+ * - OFF: disabled
+ * - LIGHT: Android standard KEYBOARD_TAP
+ * - MEDIUM: Direct Vibrator short pulse (14ms)
+ * - STRONG: Direct Vibrator firm pulse (28ms)
  */
 @Immutable
 class KeyHaptics(
     private val vibrator: Vibrator?,
     private val view: View?,
-    val enabled: Boolean,
-    val useSystemHaptics: Boolean,
-    val baseDurationMs: Int,
+    val level: HapticLevel,
 ) {
-    fun keyTap() {
-        if (!enabled) return
-        if (useSystemHaptics) {
-            if (performViewHaptic(HapticFeedbackConstants.KEYBOARD_TAP)) return
-        }
-        vibrateCustom(durationMs = baseDurationMs, amplitude = 180)
-    }
+    fun keyTap() = triggerForLevel(level)
 
     fun cursorTick() {
-        if (!enabled) return
-        if (useSystemHaptics) {
-            if (performViewHaptic(HapticFeedbackConstants.CLOCK_TICK)) return
+        when (level) {
+            HapticLevel.OFF -> Unit
+            HapticLevel.LIGHT -> performViewHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            HapticLevel.MEDIUM -> vibrateDirect(durationMs = 8, amplitude = 110)
+            HapticLevel.STRONG -> vibrateDirect(durationMs = 14, amplitude = 160)
         }
-        vibrateCustom(durationMs = (baseDurationMs * 0.65f).toInt().coerceAtLeast(6), amplitude = 110)
     }
 
     fun swipeClearArmed() {
-        if (!enabled) return
-        if (useSystemHaptics) {
-            if (performViewHaptic(HapticFeedbackConstants.LONG_PRESS)) return
+        when (level) {
+            HapticLevel.OFF -> Unit
+            HapticLevel.LIGHT -> performViewHaptic(HapticFeedbackConstants.LONG_PRESS)
+            HapticLevel.MEDIUM -> vibrateDirect(durationMs = 24, amplitude = 200)
+            HapticLevel.STRONG -> vibrateDirect(durationMs = 40, amplitude = 250)
         }
-        vibrateCustom(durationMs = (baseDurationMs * 1.8f).toInt().coerceAtMost(50), amplitude = 235)
     }
 
-    fun testSystemKeyboardTap(): Boolean = performViewHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
+    fun preview(targetLevel: HapticLevel) = triggerForLevel(targetLevel)
 
-    fun testCustomPulse(durationMs: Int = baseDurationMs) {
-        vibrateCustom(durationMs = durationMs.coerceIn(6, 60), amplitude = 220)
+    private fun triggerForLevel(target: HapticLevel) {
+        when (target) {
+            HapticLevel.OFF -> Unit
+            HapticLevel.LIGHT -> {
+                if (!performViewHaptic(HapticFeedbackConstants.KEYBOARD_TAP)) {
+                    vibrateDirect(durationMs = 10, amplitude = 120)
+                }
+            }
+            HapticLevel.MEDIUM -> vibrateDirect(durationMs = 14, amplitude = 175)
+            HapticLevel.STRONG -> vibrateDirect(durationMs = 28, amplitude = 240)
+        }
     }
 
     private fun performViewHaptic(constant: Int): Boolean {
@@ -85,7 +79,7 @@ class KeyHaptics(
         }
     }
 
-    private fun vibrateCustom(durationMs: Int, amplitude: Int) {
+    private fun vibrateDirect(durationMs: Int, amplitude: Int) {
         val vib = vibrator
         if (vib != null && vib.hasVibrator()) {
             try {
@@ -94,7 +88,7 @@ class KeyHaptics(
                 } else {
                     VibrationEffect.DEFAULT_AMPLITUDE
                 }
-                val effect = VibrationEffect.createOneShot(durationMs.toLong().coerceAtLeast(6L), safeAmp)
+                val effect = VibrationEffect.createOneShot(durationMs.toLong().coerceAtLeast(5L), safeAmp)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     val attrs = VibrationAttributes.Builder()
                         .setUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK)
@@ -106,7 +100,7 @@ class KeyHaptics(
                 }
                 return
             } catch (_: Throwable) {
-                // Fall through to View haptic feedback
+                // Fall back to standard View haptic
             }
         }
         performViewHaptic(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -114,48 +108,17 @@ class KeyHaptics(
 }
 
 val LocalKeyHaptics = staticCompositionLocalOf {
-    KeyHaptics(
-        vibrator = null,
-        view = null,
-        enabled = false,
-        useSystemHaptics = true,
-        baseDurationMs = 20,
-    )
+    KeyHaptics(vibrator = null, view = null, level = HapticLevel.OFF)
 }
 
 @Composable
-fun rememberKeyHaptics(
-    enabled: Boolean,
-    useSystemHaptics: Boolean,
-    durationMs: Int,
-): KeyHaptics {
+fun rememberKeyHaptics(level: HapticLevel): KeyHaptics {
     val context = LocalContext.current
     val view = LocalView.current
     val vibrator = remember(context) { resolveVibrator(context) }
-    return remember(vibrator, view, enabled, useSystemHaptics, durationMs) {
-        KeyHaptics(
-            vibrator = vibrator,
-            view = view,
-            enabled = enabled,
-            useSystemHaptics = useSystemHaptics,
-            baseDurationMs = durationMs,
-        )
+    return remember(vibrator, view, level) {
+        KeyHaptics(vibrator = vibrator, view = view, level = level)
     }
-}
-
-fun readHapticDiagnostics(context: Context): HapticDiagnostics {
-    val vibrator = resolveVibrator(context)
-    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-    val touchEnabled = try {
-        Settings.System.getInt(context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) != 0
-    } catch (_: Throwable) {
-        true
-    }
-    return HapticDiagnostics(
-        hasVibrator = vibrator?.hasVibrator() == true,
-        isPowerSaveMode = pm?.isPowerSaveMode == true,
-        systemTouchHapticsEnabled = touchEnabled,
-    )
 }
 
 private fun resolveVibrator(context: Context): Vibrator? = try {

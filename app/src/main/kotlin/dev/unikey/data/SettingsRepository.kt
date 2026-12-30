@@ -13,25 +13,30 @@ import kotlinx.coroutines.flow.map
 
 private val Context.unikeyDataStore: DataStore<Preferences> by preferencesDataStore(name = "unikey_settings")
 
+enum class HapticLevel(val label: String) {
+    OFF("オフ"),
+    LIGHT("弱"),
+    MEDIUM("中"),
+    STRONG("強"),
+}
+
 data class UnikeySettings(
     val liveConversionEnabled: Boolean = false,
     val autoAsciiQuickPunctuation: Boolean = true,
-    val hapticFeedbackEnabled: Boolean = true,
-    val useSystemHaptics: Boolean = true,
-    val hapticDurationMs: Int = 20,
+    val hapticLevel: HapticLevel = HapticLevel.LIGHT,
     val flickThresholdDp: Float = 24f,
     val userProfile: String = "",
     val customModelPath: String = "",
     val recentEmojis: List<String> = emptyList(),
-)
+) {
+    val hapticFeedbackEnabled: Boolean get() = hapticLevel != HapticLevel.OFF
+}
 
 class SettingsRepository(private val context: Context) {
     private object Keys {
         val LIVE_CONVERSION = booleanPreferencesKey("live_conversion_enabled")
         val AUTO_ASCII_PUNCT = booleanPreferencesKey("auto_ascii_quick_punctuation")
-        val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback_enabled")
-        val USE_SYSTEM_HAPTICS = booleanPreferencesKey("use_system_haptics")
-        val HAPTIC_DURATION_MS = androidx.datastore.preferences.core.intPreferencesKey("haptic_duration_ms")
+        val HAPTIC_LEVEL = stringPreferencesKey("haptic_level")
         val FLICK_THRESHOLD_DP = floatPreferencesKey("flick_threshold_dp")
         val USER_PROFILE = stringPreferencesKey("user_profile")
         val CUSTOM_MODEL_PATH = stringPreferencesKey("custom_model_path")
@@ -45,12 +50,14 @@ class SettingsRepository(private val context: Context) {
         } else {
             rawRecent.split('\u001F').filter { it.isNotEmpty() }
         }
+        val level = prefs[Keys.HAPTIC_LEVEL]
+            ?.let { runCatching { HapticLevel.valueOf(it) }.getOrNull() }
+            ?: HapticLevel.LIGHT
+
         UnikeySettings(
             liveConversionEnabled = prefs[Keys.LIVE_CONVERSION] ?: false,
             autoAsciiQuickPunctuation = prefs[Keys.AUTO_ASCII_PUNCT] ?: true,
-            hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
-            useSystemHaptics = prefs[Keys.USE_SYSTEM_HAPTICS] ?: true,
-            hapticDurationMs = (prefs[Keys.HAPTIC_DURATION_MS] ?: 20).coerceIn(6, 50),
+            hapticLevel = level,
             flickThresholdDp = prefs[Keys.FLICK_THRESHOLD_DP] ?: 24f,
             userProfile = prefs[Keys.USER_PROFILE] ?: "",
             customModelPath = prefs[Keys.CUSTOM_MODEL_PATH] ?: "",
@@ -66,16 +73,8 @@ class SettingsRepository(private val context: Context) {
         context.unikeyDataStore.edit { it[Keys.AUTO_ASCII_PUNCT] = enabled }
     }
 
-    suspend fun setHapticFeedbackEnabled(enabled: Boolean) {
-        context.unikeyDataStore.edit { it[Keys.HAPTIC_FEEDBACK] = enabled }
-    }
-
-    suspend fun setUseSystemHaptics(useSystem: Boolean) {
-        context.unikeyDataStore.edit { it[Keys.USE_SYSTEM_HAPTICS] = useSystem }
-    }
-
-    suspend fun setHapticDurationMs(durationMs: Int) {
-        context.unikeyDataStore.edit { it[Keys.HAPTIC_DURATION_MS] = durationMs.coerceIn(6, 50) }
+    suspend fun setHapticLevel(level: HapticLevel) {
+        context.unikeyDataStore.edit { it[Keys.HAPTIC_LEVEL] = level.name }
     }
 
     suspend fun setFlickThresholdDp(dp: Float) {

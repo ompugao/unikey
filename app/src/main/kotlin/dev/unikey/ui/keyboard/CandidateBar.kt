@@ -141,7 +141,7 @@ fun CandidateBar(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isZenzaiLoaded) "Zenzai ON" else "内蔵辞書（設定からZenzai追加可）",
+                    text = if (isZenzaiLoaded) "Zenzai ON" else "辞書モード",
                     color = palette.keySubText,
                     fontSize = 11.sp,
                     maxLines = 1,
