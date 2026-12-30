@@ -226,32 +226,13 @@ fun KanaFlickKeyView(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Text(
-                text = if (isPressed) flickKey.resolve(activeDirection) else flickKey.centerLabel,
-                color = palette.keyText,
-                fontSize = 18.sp,
-                lineHeight = 20.sp,
-                style = androidx.compose.ui.text.TextStyle(
-                    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
-                ),
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
-            Text(
-                text = "${flickKey.left}${flickKey.up}${flickKey.right}${flickKey.down}",
-                color = palette.keySubText.copy(alpha = 0.72f),
-                fontSize = 8.sp,
-                lineHeight = 10.sp,
-                style = androidx.compose.ui.text.TextStyle(
-                    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
-                ),
-                maxLines = 1,
-            )
-        }
+        Text(
+            text = if (isPressed) flickKey.resolve(activeDirection) else flickKey.centerLabel,
+            color = palette.keyText,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 
