@@ -110,9 +110,13 @@ class UnikeyImeService : LifecycleInputMethodService() {
         return inlineAutofillManager.handleResponse(this, response)
     }
 
+    override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(attribute, restarting)
+        inlineAutofillManager.onStartInput(restarting)
+    }
+
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        inlineAutofillManager.onStartInputView(restarting)
         controller.onStartInput(info)
         lifecycleScope.launch {
             ensureZenzaiModelLoaded(controller.uiState.value.settings.customModelPath)

@@ -106,8 +106,8 @@ class InlineAutofillManager {
             .addStyle(style)
             .build()
 
-        val minSize = Size(dp(44f), dp(30f))
-        val maxSize = Size(dp(260f), dp(34f))
+        val minSize = Size(dp(40f), dp(28f))
+        val maxSize = Size(dp(320f), dp(36f))
         val spec = InlinePresentationSpec.Builder(minSize, maxSize)
             .setStyle(stylesBundle)
             .build()
@@ -136,7 +136,7 @@ class InlineAutofillManager {
 
         val density = context.resources.displayMetrics.density
         val chipHeightPx = (34f * density).roundToInt()
-        val maxWidthPx = (260f * density).roundToInt()
+        val maxWidthPx = (320f * density).roundToInt()
         val executor = context.mainExecutor
 
         ordered.forEachIndexed { index, suggestion ->
@@ -190,11 +190,11 @@ class InlineAutofillManager {
     }
 
     /**
-     * Clears stale inline suggestions. When [restarting] is true (e.g. returning from Bitwarden
-     * biometric unlock or editor rebind on the same field), preserves currently valid chips.
+     * Called from InputMethodService.onStartInput (always before onCreateInlineSuggestionsRequest).
+     * Clears stale suggestions when moving to a new field while keeping them on restarts.
      */
-    fun onStartInputView(restarting: Boolean) {
-        if (!restarting && !hasPendingRequest) {
+    fun onStartInput(restarting: Boolean) {
+        if (!restarting) {
             clear()
         }
     }
