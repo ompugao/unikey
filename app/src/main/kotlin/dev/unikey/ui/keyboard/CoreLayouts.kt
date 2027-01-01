@@ -427,12 +427,12 @@ fun NumPadCore(
             .height(CORE_HEIGHT)
             .padding(horizontal = 3.dp),
     ) {
-        // Row 1: [+] [7] [8] [9] [⌫]
+        // Row 1: [+] [1] [2] [3] [⌫]
         Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
             SimpleKey("+", Modifier.weight(16f).fillMaxHeight(), palette = palette, isControl = true, hapticEnabled = hapticEnabled) { onDirectCommit("+") }
-            SimpleKey("7", Modifier.weight(22.6f).fillMaxHeight(), palette = palette, fontSize = 20.sp, hapticEnabled = hapticEnabled) { onDirectCommit("7") }
-            SimpleKey("8", Modifier.weight(22.7f).fillMaxHeight(), palette = palette, fontSize = 20.sp, hapticEnabled = hapticEnabled) { onDirectCommit("8") }
-            SimpleKey("9", Modifier.weight(22.7f).fillMaxHeight(), palette = palette, fontSize = 20.sp, hapticEnabled = hapticEnabled) { onDirectCommit("9") }
+            SimpleKey("1", Modifier.weight(22.6f).fillMaxHeight(), palette = palette, fontSize = 20.sp, hapticEnabled = hapticEnabled) { onDirectCommit("1") }
+            SimpleKey("2", Modifier.weight(22.7f).fillMaxHeight(), palette = palette, fontSize = 20.sp, hapticEnabled = hapticEnabled) { onDirectCommit("2") }
+            SimpleKey("3", Modifier.weight(22.7f).fillMaxHeight(), palette = palette, fontSize = 20.sp, hapticEnabled = hapticEnabled) { onDirectCommit("3") }
             InvariantDeleteKey(
                 palette = palette,
                 hapticEnabled = hapticEnabled,
@@ -451,12 +451,12 @@ fun NumPadCore(
                 onSymbolAction(QuickSymbolAction("()", cursorOffsetFromEnd = 1))
             }
         }
-        // Row 3: [*] [1] [2] [3] [:]
+        // Row 3: [*] [7] [8] [9] [:]
         Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
             SimpleKey("*", Modifier.weight(16f).fillMaxHeight(), palette = palette, isControl = true, hapticEnabled = hapticEnabled) { onDirectCommit("*") }
-            SimpleKey("1", Modifier.weight(22.6f).fillMaxHeight(), palette = palette, fontSize = 20.sp, hapticEnabled = hapticEnabled) { onDirectCommit("1") }
-            SimpleKey("2", Modifier.weight(22.7f).fillMaxHeight(), palette = palette, fontSize = 20.sp, hapticEnabled = hapticEnabled) { onDirectCommit("2") }
-            SimpleKey("3", Modifier.weight(22.7f).fillMaxHeight(), palette = palette, fontSize = 20.sp, hapticEnabled = hapticEnabled) { onDirectCommit("3") }
+            SimpleKey("7", Modifier.weight(22.6f).fillMaxHeight(), palette = palette, fontSize = 20.sp, hapticEnabled = hapticEnabled) { onDirectCommit("7") }
+            SimpleKey("8", Modifier.weight(22.7f).fillMaxHeight(), palette = palette, fontSize = 20.sp, hapticEnabled = hapticEnabled) { onDirectCommit("8") }
+            SimpleKey("9", Modifier.weight(22.7f).fillMaxHeight(), palette = palette, fontSize = 20.sp, hapticEnabled = hapticEnabled) { onDirectCommit("9") }
             SimpleKey(":", Modifier.weight(16f).fillMaxHeight(), palette = palette, isControl = true, hapticEnabled = hapticEnabled) { onDirectCommit(":") }
         }
         // Row 4: [/] [,] [0] [.] [=]
